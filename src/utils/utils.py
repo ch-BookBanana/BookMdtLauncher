@@ -224,7 +224,7 @@ def md_to_html(text, base_url=None, session=None, cache_dir=None, on_image=None)
         text      : markdown 原文
         base_url  : 相对路径图片的解析基准（如 README 的 raw 地址）
         session   : requests.Session，用于下载图片（可为 None 表示离线）
-        cache_dir : 图片缓存目录（默认 BML/.tmp/mdimg）
+        cache_dir : 图片缓存目录（默认 BML/.tmp/mdimg，属于临时工作区）
         on_image  : 可选回调 on_image(full, local)。未缓存图片先以占位图显示，
                     后台逐张下载，每成功一张调用一次该回调（下载线程中触发）。
     返回:

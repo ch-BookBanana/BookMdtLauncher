@@ -16,7 +16,7 @@ class MindustryARC(Template):
     cache_name  = "mindustryarc.json"
 
     def __init__(self, parent=None, text=None, icon=None):
-        self.tmpPath = getPath(f"BML/.tmp/search/games/{self.cache_name}")
+        self.tmpPath = getPath(f"BML/cache/search/games/{self.cache_name}")
         self.classs = {}
         super().__init__(parent, text, icon)
         self.scroll_layout.setContentsMargins(1, 1, 1, 1)

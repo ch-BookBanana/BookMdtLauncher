@@ -66,6 +66,9 @@
 
     "core.log.info.trayLoad": "시스템 트레이 로드 완료",
     "core.log.info.trayTheme": "시스템 트레이 테마 변경: $1",
+    "core.log.info.trayRegistered": "시스템 트레이 등록됨: hwnd=$1 rect=$2",
+    "core.log.warning.trayRegisterFailed": "시스템 트레이 등록 실패: hwnd=$1 hr=$2",
+    "core.log.warning.trayUnavailable": "시스템 트레이를 사용할 수 없습니다",
     "core.log.info.cleanOldLogs": "오래된 로그 정리됨: $1",
 
     "core.log.warning.trayIconPath": "트레이 아이콘 경로가 존재하지 않습니다: $1",

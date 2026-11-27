@@ -16,7 +16,7 @@ class MindustryX(Template):
     cache_name  = "mindustryx.json"
 
     def __init__(self, parent=None, text=None, icon=None):
-        self.tmpPath = getPath(f"BML/.tmp/search/games/{self.cache_name}")
+        self.tmpPath = getPath(f"BML/cache/search/games/{self.cache_name}")
         self.classs = {}
         super().__init__(parent, text, icon)
         self.init_wid()

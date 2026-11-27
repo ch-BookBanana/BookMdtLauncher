@@ -211,6 +211,7 @@ class GithubSetting(QWidget):
                     super().__init__()
                     self.parent = parent
                     self.init_ui()
+                    self.lighting(bool(events.settings["theme"]))
                     events.theme.changed.connect(self.lighting)
 
                 def init_ui(self):
@@ -246,6 +247,11 @@ class GithubSetting(QWidget):
                     self.init_wid()
                     self.langing()
                     events.lang.changed.connect(self.langing)
+
+                def init_wid(self):
+                    self.layout = self.scroll_layout
+                    self.l1w = QWidget()
+                    self.layout.addWidget(self.l1w)
                     self.l1 =QHBoxLayout(self.l1w)
                     self.l1.setContentsMargins(0, 0, 0, 0)
                     self.l1.setSpacing(0)
@@ -481,13 +487,13 @@ class GithubSetting(QWidget):
                         self.headIcon.clear()
 
                 def _avatar_cache_file(self):
-                    """头像缓存文件：固定一个路径，放 BML/.tmp。
+                    """头像缓存文件：固定一个路径，放 BML/cache。
 
                     不按 url 哈希命名：换账号/换头像就会留下一个新文件，
                     攒久了全是没人用的旧头像。固定名 + 内容变了才覆盖，
                     盘上永远只有一张最新的。
                     """
-                    folder = getPath("BML/.tmp")
+                    folder = getPath("BML/cache")
                     os.makedirs(folder, exist_ok=True)
                     return os.path.join(folder, "github_avatar.png")
 

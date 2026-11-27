@@ -35,10 +35,12 @@ class Scroll(QScrollArea):
 
     def __init__(self, parent=None, horizontal=False, margins=(0, 0, 0, 0),
                  spacing=0, align=None, content=None, content_align=None,
-                 bar_size=5, layout=True, drag=False):
+                 bar_size=5, thumb_max=80, layout=True, drag=False):
         super().__init__(parent)
         self.horizontal = horizontal
         self._bar_size = bar_size
+        self._thumb_max = thumb_max
+        self._thumb_px = None
         self._drag = drag
         self._drag_pos = None
 
@@ -67,10 +69,12 @@ class Scroll(QScrollArea):
         self.scroll_slider = QScrollBar(Qt.Horizontal if horizontal else Qt.Vertical, self)
         self.scroll_slider.valueChanged.connect(bar.setValue)
         bar.rangeChanged.connect(self.scroll_slider.setRange)
+        bar.rangeChanged.connect(self.barShow)
         bar.valueChanged.connect(self.scroll_slider.setValue)
 
-        if drag:
-            self.viewport().installEventFilter(self)
+        # 显示区（viewport）和内容区（main）任一 resize 都要重算 thumb
+        self.viewport().installEventFilter(self)
+        self.main.installEventFilter(self)
 
     def bar(self):
         """浮条背后真正的滚动实体（原生条）。"""
@@ -86,23 +90,73 @@ class Scroll(QScrollArea):
         self.barShow()
         return wid
 
-    def barShow(self):
-        """内容没溢出就把浮条收起来。"""
+    def barShow(self, *_):
+        """有内容溢出就显示浮条，长度按可见比例自然伸缩。
+
+        不按 98% 之类阈值隐藏：显示区域越接近 100%，thumb 就越长，
+        直到接近整条 track；只有完全放得下时才收起。
+        """
         bar = self.bar()
-        self.scroll_slider.setVisible(bar.maximum() > bar.minimum())
+        span = bar.maximum() - bar.minimum()
+        if bar.pageStep() <= 0 or span <= 0:
+            self.scroll_slider.hide()
+            return
+        self._refresh_thumb()
+        self._place_bar()
+        self.scroll_slider.show()
+
+    def _refresh_thumb(self):
+        """按「显示区 / 内容区」重算 thumb 长度并刷到 slider。
+
+        滚动显示区 resize、内容高度变化时都会显式调用一次。
+        """
+        bar = self.bar()
+        span = bar.maximum() - bar.minimum()
+        total = bar.pageStep() + span
+        if span <= 0 or total <= 0:
+            return
+        show_h = self.viewport().width() if self.horizontal else self.viewport().height()
+        track = self.scroll_slider.width() if self.horizontal else self.scroll_slider.height()
+        length = int(max(12, min(self._thumb_max, show_h * show_h / total)))
+        length = max(1, min(length, max(1, track - 1)))
+        self._thumb_px = length
+        # 反解 pageStep，让 Qt 画出的 thumb 正好是 length
+        page = max(1, round(length * span / max(1, track - length)))
+        self.scroll_slider.setPageStep(page)
+
+    def _place_bar(self):
+        """浮条内缩 2px，别贴着内容边缘。"""
+        size = self._bar_size
+        gap = 2
+        if self.horizontal:
+            self.scroll_slider.setGeometry(
+                gap, self.height() - size - gap,
+                max(0, self.width() - 2 * gap), size)
+        else:
+            self.scroll_slider.setGeometry(
+                self.width() - size - gap, gap,
+                size, max(0, self.height() - 2 * gap))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        size = self._bar_size
-        if self.horizontal:
-            self.scroll_slider.setGeometry(0, self.height() - size, self.width(), size)
-        else:
-            self.scroll_slider.setGeometry(self.width() - size, 0, size, self.height())
+        self._place_bar()
+        # 显示区尺寸变了，按新的 show_h 重算一次 thumb 长度
+        self._refresh_thumb()
         self.barShow()
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Resize:
+            # QScrollArea 的 viewport 可能先于 Scroll.resizeEvent 变化
+            self._place_bar()
+            self._refresh_thumb()
+            self.barShow()
+        return super().viewportEvent(event)
 
     def showEvent(self, event):
         super().showEvent(event)
         # 显示前尺寸可能是旧的，浮条显隐要按当前溢出情况重算
+        self._place_bar()
+        self._refresh_thumb()
         self.barShow()
 
     def wheelEvent(self, event):
@@ -115,6 +169,11 @@ class Scroll(QScrollArea):
         event.accept()
 
     def eventFilter(self, obj, event):
+        if event.type() == QEvent.Resize and obj in (self.viewport(), self.main):
+            # 显示区或内置内容区尺寸变化：重新算 thumb 长度并刷新
+            self._place_bar()
+            self._refresh_thumb()
+            self.barShow()
         if self._drag and obj is self.viewport():
             if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
                 self._drag_pos = event.pos()

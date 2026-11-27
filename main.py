@@ -1646,8 +1646,10 @@ try:
 
             def init_ui(self):
                 self.setToolTip("Book Mdt Launcher")
+                if not QSystemTrayIcon.isSystemTrayAvailable():
+                    self.root.logger.warning(
+                        self.root.langer.get("core.log.warning.trayUnavailable"))
                 self.setIcon_()
-                self.show()
 
             def init_wid(self):
                 self.menu = QMenu()
@@ -1668,6 +1670,24 @@ try:
                 self.reload_plugin_items()
                 self.langing()
                 self.setContextMenu(self.menu)
+                self.show()
+                # singleShot 只传一个临时 bound method，实测有时不落地；用
+                # Tray 自己持有的 QTimer，保证 1.5s 后一定检查一次注册结果。
+                self._tray_timer = QTimer(self)
+                self._tray_timer.setSingleShot(True)
+                self._tray_timer.timeout.connect(self._check_tray)
+                self._tray_timer.start(1500)
+
+            def _check_tray(self):
+                hwnd, rect, hr = self.root.winreg.tray_icon_rect()
+                if hr == 0 and rect is not None:
+                    self.root.logger.info(t(
+                        self.root.langer.get("core.log.info.trayRegistered"),
+                        f"0x{hwnd:X}", str(rect)))
+                    return
+                self.root.logger.warning(t(
+                    self.root.langer.get("core.log.warning.trayRegisterFailed"),
+                    f"0x{hwnd:X}", f"0x{hr & 0xFFFFFFFF:08X}"))
 
             def reload_plugin_items(self):
                 """按 core.tray.menu 重建扩展项。
@@ -1704,6 +1724,8 @@ try:
 
                     icon = QIcon(icon_path)
                     self.setIcon(icon)
+                    if hasattr(self, "menu") and not self.isVisible():
+                        self.show()
                     self.root.logger.info(t(self.root.langer.get("core.log.info.trayTheme"), "light" if theme == "light" else "dark"))
 
         class Winreg():
@@ -1734,6 +1756,65 @@ try:
                 except Exception as e:
                     self.root.logger.warning(f"Failed to get system theme: {e}")
                     return "light"
+
+            def tray_icon_rect(self):
+                """查 shell 里本进程托盘图标的矩形，返回 (hwnd, rect, hr)。
+
+                QSystemTrayIcon 不暴露 Shell_NotifyIcon 的返回值；没注册成功时
+                它照样 isVisible() == True，所以只能拿 Shell_NotifyIconGetRect
+                反查。Win32 结构统一放在这里，Tray 只消费结果。
+                """
+                wintypes = ctypes.wintypes
+                user32 = ctypes.WinDLL("user32")
+                shell = ctypes.WinDLL("shell32")
+
+                class GUID(ctypes.Structure):
+                    _fields_ = [("d1", wintypes.DWORD), ("d2", wintypes.WORD),
+                                ("d3", wintypes.WORD), ("d4", ctypes.c_ubyte * 8)]
+
+                class NID(ctypes.Structure):
+                    _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND),
+                                ("uID", wintypes.UINT), ("guidItem", GUID)]
+
+                class RECT(ctypes.Structure):
+                    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                                ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+                hwnds = []
+                pid = os.getpid()
+                CB = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+                def visit(hwnd, _lparam):
+                    proc_id = wintypes.DWORD()
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc_id))
+                    if proc_id.value == pid:
+                        name = ctypes.create_unicode_buffer(256)
+                        user32.GetClassNameW(hwnd, name, 256)
+                        if "Tray" in name.value:
+                            hwnds.append(hwnd)
+                    return True
+
+                user32.EnumWindows(CB(visit), 0)
+                if not hwnds:
+                    # E_FAIL：没有托盘消息窗口，和 GetRect 失败一样按失败上报
+                    return 0, None, -2147467259
+
+                shell.Shell_NotifyIconGetRect.argtypes = [
+                    ctypes.POINTER(NID), ctypes.POINTER(RECT)]
+                shell.Shell_NotifyIconGetRect.restype = ctypes.c_long
+                last_hr = 0
+                for hwnd in hwnds:
+                    nid = NID()
+                    nid.cbSize = ctypes.sizeof(NID)
+                    nid.hWnd = hwnd
+                    nid.uID = 0
+                    rect = RECT()
+                    hr = shell.Shell_NotifyIconGetRect(
+                        ctypes.byref(nid), ctypes.byref(rect))
+                    last_hr = hr
+                    if hr == 0:
+                        return hwnd, (rect.left, rect.top, rect.right, rect.bottom), 0
+                return 0, None, last_hr
 
     if __name__ == "__main__":
         app = QApplication(sys.argv)

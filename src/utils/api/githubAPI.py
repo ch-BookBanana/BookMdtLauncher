@@ -15,22 +15,14 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """
 
-import requests, json, time, copy, os, base64, ssl, tempfile, atexit, threading
+import requests, json, time, copy, os, base64, ssl, tempfile, threading
 
 from PySide6.QtCore import Signal, QObject, QTimer
 
 from . import githubAuth
+from ..path_utils import getPath
 
 _bundle_path = None
-
-
-def _cleanup_bundle(path):
-    """进程退出时删除临时 CA bundle 文件。"""
-    try:
-        if path and os.path.exists(path):
-            os.remove(path)
-    except Exception:
-        pass
 
 
 def _get_ca_bundle():
@@ -69,15 +61,24 @@ def _get_ca_bundle():
     text = "\n".join(parts).strip()
     if not text:
         return True
+    # 固定写进 BML/cache，别再用系统临时目录：临时目录不可写时
+    # tempfile 会回退到 cwd，结果就是仓库根目录不断掉 bml_ca_*.pem。
     try:
-        fd, path = tempfile.mkstemp(suffix=".pem", prefix="bml_ca_")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text + "\n")
-        _bundle_path = path
+        cache_dir = getPath("BML/cache")
+        os.makedirs(cache_dir, exist_ok=True)
+        path = os.path.join(cache_dir, "ca-bundle.pem")
+        fd, tmp = tempfile.mkstemp(suffix=".pem", prefix=".bml_ca_", dir=cache_dir)
         try:
-            atexit.register(_cleanup_bundle, path)
-        except Exception:
-            pass
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text + "\n")
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+        _bundle_path = path
         return path
     except Exception:
         return True

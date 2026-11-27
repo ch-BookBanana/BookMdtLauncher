@@ -138,6 +138,8 @@ class Setting(Page):
                 self._title.setStyleSheet("font-size: 28px;")
                 self._title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
                 self.scroll.add(self._title)
+                # 底部留一个 stretch：视口比内容高时，内容别被拉伸
+                self.scroll.scroll_layout.addStretch(1)
                 self.langing()
 
             def langing(self):
@@ -145,7 +147,15 @@ class Setting(Page):
             
 
             def add(self, wid, spacing=0):
-                return self.scroll.add(wid, spacing)
+                # 始终插在底部 stretch 之前，保证 stretch 永远在最后
+                layout = self.scroll.scroll_layout
+                index = layout.count() - 1
+                if spacing:
+                    layout.insertSpacing(index, spacing)
+                    index += 1
+                layout.insertWidget(index, wid)
+                self.scroll.barShow()
+                return wid
 
         class Launcher(Page):
             def __init__(self, parent=None, text=None,icon=None):
@@ -216,7 +226,7 @@ class Setting(Page):
                     wid = self._secs.get(later, (None,))[0]
                     if wid is not None:
                         return self.scroll.scroll_layout.indexOf(wid)
-                return self.scroll.scroll_layout.count()
+                return self.scroll.scroll_layout.count() - 1
 
             def _drop_section(self, key):
                 wid, _ = self._secs.pop(key)

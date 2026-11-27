@@ -66,6 +66,9 @@
 
     "core.log.info.trayLoad": "案鈴已懸，默然而立。",
     "core.log.info.trayTheme": "案鈴易色，今為$1。",
+    "core.log.info.trayRegistered": "案鈴已懸：$1，$2。",
+    "core.log.warning.trayRegisterFailed": "案鈴未懸：$1，$2。",
+    "core.log.warning.trayUnavailable": "案鈴不可用。",
     "core.log.info.cleanOldLogs": "故牘已焚，$1不復存焉。",
 
     "core.log.warning.trayIconPath": "案鈴無形，其徑不存：$1",

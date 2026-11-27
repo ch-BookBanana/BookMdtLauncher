@@ -178,25 +178,52 @@ QComboBox {
     background: rgb(43, 43, 43);
     color: rgb(247, 247, 247);
     border: 1px solid rgb(134, 134, 134);
-    border-radius: 2px;
-    padding: 4px 24px 4px 8px;
+    border-radius: 4px;
+    padding: 2px 20px 2px 8px;
+    selection-background-color: rgb(70, 70, 70);
+}
+QComboBox:hover {
+    border-color: rgb(175, 175, 175);
+}
+QComboBox:focus {
+    border-color: rgb(175, 175, 175);
+}
+QComboBox:disabled {
+    color: #888;
+    border-color: rgba(134, 134, 134, 0.45);
 }
 QComboBox::drop-down {
     subcontrol-origin: padding;
     subcontrol-position: top right;
-    width: 15px;
+    width: 18px;
+    border-left: 1px solid rgba(134, 134, 134, 0.55);
+    border-top-right-radius: 4px;
+    border-bottom-right-radius: 4px;
+    background: transparent;
+}
+QComboBox#combo::down-arrow {
+    image: none;
 }
 QComboBox QAbstractItemView {
     background: rgb(45, 45, 45);
     color: rgb(247, 247, 247);
     border: 1px solid rgb(134, 134, 134);
+    border-radius: 4px;
+    padding: 3px;
     outline: none;
+    selection-background-color: rgb(70, 70, 70);
+    selection-color: rgb(247, 247, 247);
+}
+QComboBox QAbstractItemView::item {
+    min-height: 20px;
+    padding: 1px 6px;
+    border-radius: 2px;
 }
 QComboBox QAbstractItemView::item:hover {
-    background: rgba(124, 124, 124, 0.2);
+    background: rgb(58, 58, 58);
 }
 QComboBox QAbstractItemView::item:selected {
-    background: rgba(124, 124, 124, 0.5);
+    background: rgb(70, 70, 70);
 }
 QScrollBar:vertical {
     background: transparent;
@@ -210,7 +237,7 @@ QScrollBar::add-line:vertical {
     height: 0px;
 }
 QScrollBar::handle:vertical {
-    min-height: 60px;
+    min-height: 12px;
     background: #888;
     border-radius: 2px;
 }
@@ -233,7 +260,7 @@ QScrollBar::add-line:horizontal {
     width: 0px;
 }
 QScrollBar::handle:horizontal {
-    min-width: 60px;
+    min-width: 12px;
     background: #888;
     border-radius: 2px;
 }

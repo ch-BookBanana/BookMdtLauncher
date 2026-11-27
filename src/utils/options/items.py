@@ -19,6 +19,7 @@ from ._init import *
 from .base import SettingItem
 from ..events import events
 from ..resources import (ACT_INTRO, ACT_OFF, ACT_ON, ACT_TIPS)
+from PySide6.QtGui import QPainter, QPen
 
 
 class Bool(SettingItem, QWidget):
@@ -303,9 +304,47 @@ class Combo(SettingItem, QWidget):
 
     class _QComboBox(QComboBox):
         popupAboutToShow = Signal()
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self._arrow = QColor(200, 200, 200)
+            self._open = False
+
+        def set_arrow_color(self, color):
+            self._arrow = QColor(color)
+            self.update()
+
         def showPopup(self):
             self.popupAboutToShow.emit()
+            # 条目比控件宽时别把文字截掉：弹出层至少容得下最长的一条
+            try:
+                width = self.view().sizeHintForColumn(0) + 20
+                self.view().setMinimumWidth(max(self.width(), width))
+            except Exception:
+                pass
+            self._open = True
+            self.update()
             super().showPopup()
+
+        def hidePopup(self):
+            self._open = False
+            self.update()
+            super().hidePopup()
+
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            # 原生箭头在深色下几乎看不见，用主题灰自己画一个 V
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            p.setPen(QPen(self._arrow, 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            cx = self.width() - 9
+            cy = self.height() / 2.0
+            if self._open:
+                p.drawLine(cx - 4, int(cy + 2), cx, int(cy - 2))
+                p.drawLine(cx, int(cy - 2), cx + 4, int(cy + 2))
+            else:
+                p.drawLine(cx - 4, int(cy - 2), cx, int(cy + 2))
+                p.drawLine(cx, int(cy + 2), cx + 4, int(cy - 2))
 
         def wheelEvent(self, event):
             event.ignore()
@@ -343,9 +382,11 @@ class Combo(SettingItem, QWidget):
         self.layout.addStretch(1)
 
         self.combo = self._QComboBox()
+        self.combo.setObjectName("combo")
         self.combo.setFixedHeight(25)
         self.combo.setFixedWidth(150)
         self.layout.addWidget(self.combo,0)
+        self.combo.set_arrow_color(theme_icon(bool(events.settings.get("theme"))))
 
         self.intro = QLabel()
         self.layout.addWidget(self.intro)
@@ -387,6 +428,7 @@ class Combo(SettingItem, QWidget):
         self.tips.setToolTip(events.lang.get(self.tips_))
 
     def lighting(self,light):
+        self.combo.set_arrow_color(theme_icon(light))
         if self.introable:
             self.intro.setPixmap(change_color(getPath(ACT_INTRO),theme_icon(light, strong=True)).pixmap(QSize(20,20)))
         if self.tipsable:

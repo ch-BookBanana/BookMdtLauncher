@@ -66,6 +66,9 @@
 
     "core.log.info.trayLoad": "系統匣載入完成",
     "core.log.info.trayTheme": "系統匣切換主題為：$1",
+    "core.log.info.trayRegistered": "系統匣已註冊: hwnd=$1 rect=$2",
+    "core.log.warning.trayRegisterFailed": "系統匣註冊失敗: hwnd=$1 hr=$2",
+    "core.log.warning.trayUnavailable": "系統匣不可用",
     "core.log.info.cleanOldLogs": "已清理舊日誌：$1",
 
     "core.log.warning.trayIconPath": "系統匣圖示路徑不存在：$1",

@@ -66,6 +66,9 @@
 
     "core.log.info.trayLoad": "System tray loaded",
     "core.log.info.trayTheme": "System tray theme changed to: $1",
+    "core.log.info.trayRegistered": "System tray registered: hwnd=$1 rect=$2",
+    "core.log.warning.trayRegisterFailed": "System tray registration failed: hwnd=$1 hr=$2",
+    "core.log.warning.trayUnavailable": "System tray is not available",
     "core.log.info.cleanOldLogs": "Cleaned old logs: $1",
 
     "core.log.warning.trayIconPath": "Tray icon path does not exist: $1",

@@ -66,6 +66,9 @@
 
     "core.log.info.trayLoad": "系统托盘加载完成",
     "core.log.info.trayTheme": "系统托盘切换主题为: $1",
+    "core.log.info.trayRegistered": "系统托盘已注册: hwnd=$1 rect=$2",
+    "core.log.warning.trayRegisterFailed": "系统托盘注册失败: hwnd=$1 hr=$2",
+    "core.log.warning.trayUnavailable": "系统托盘不可用",
     "core.log.info.cleanOldLogs": "已清理旧日志: $1",
 
     "core.log.warning.trayIconPath": "托盘图标路径不存在: $1",

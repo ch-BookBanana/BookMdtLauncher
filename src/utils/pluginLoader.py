@@ -40,7 +40,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 两种形态都收：
     BML/plugins/hello/          一个目录
-    BML/plugins/hello.zip       一个压缩包（解压到 BML/.tmp/plugins/ 再按目录加载）
+    BML/plugins/hello.zip       一个压缩包（解压到 BML/cache/plugins/ 再按目录加载）
 zip 是为了分发方便 —— 下载一个文件丢进 plugins/ 就能用。
 
 依赖与加载日志
@@ -113,7 +113,7 @@ __all__ = ["PluginInfo", "PluginLoadError", "discover", "load_all", "load_one",
            "PLUGIN_CACHE", "MANIFEST", "MANIFEST_JSON"]
 
 PLUGIN_DIR = "BML/plugins"
-PLUGIN_CACHE = "BML/.tmp/plugins"
+PLUGIN_CACHE = "BML/cache/plugins"
 PLUGIN_DATA = "BML/pluginData"
 # 加载期给插件加进 sys.path 的目录：{插件 id: [那几条路径]}（卸载时按 id 摘掉）
 _PLUGIN_PATHS = {}

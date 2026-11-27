@@ -66,6 +66,9 @@
 
     "core.log.info.trayLoad": "システムトレイの読み込みが完了しました",
     "core.log.info.trayTheme": "システムトレイのテーマを変更しました: $1",
+    "core.log.info.trayRegistered": "システムトレイを登録しました: hwnd=$1 rect=$2",
+    "core.log.warning.trayRegisterFailed": "システムトレイの登録に失敗しました: hwnd=$1 hr=$2",
+    "core.log.warning.trayUnavailable": "システムトレイを利用できません",
     "core.log.info.cleanOldLogs": "古いログを削除しました: $1",
 
     "core.log.warning.trayIconPath": "トレイアイコンのパスが存在しません: $1",

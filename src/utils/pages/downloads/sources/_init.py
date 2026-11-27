@@ -78,7 +78,6 @@ class Template(QWidget):
         self._action_btns = []
         self.introReady.connect(self._on_intro_ready, Qt.QueuedConnection)
         self._init_wid()
-        events.theme.changed.connect(self.lighting)
         events.lang.changed.connect(self.langing)
 
     def _init_wid(self):
@@ -657,7 +656,6 @@ class Template(QWidget):
                 self.setObjectName("item")
                 self.init_wid()
                 events.theme.changed.connect(self.lighting)
-                events.lang.changed.connect(self.langing)
 
             def set_data(self, data: dict, icon_pixmap=None):
                 self.data = data or {}

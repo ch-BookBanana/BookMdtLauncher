@@ -344,7 +344,6 @@ class GameSettings(Scroll):
             self.init_ui()
             self.init_wid()
             self.langing()      # 初次文案：总线只在切语言时回调，不会补这一次
-            events.theme.changed.connect(self.lighting)
             events.lang.changed.connect(self.langing)
 
         @property
