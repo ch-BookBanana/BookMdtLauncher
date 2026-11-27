@@ -487,7 +487,7 @@ class Template(QWidget):
             self.scroll.setFixedHeight(min(400, len(self.data)*60-10))
 
     class Scroll(QWidget):
-        def __init__(self,parent=None):
+        def __init__(self, parent=None):
             super().__init__()
             self.parent = parent
             # 上层模板（Classs.parent 即 Template 子类），供 Item 引用 RepoInfo 等嵌套类

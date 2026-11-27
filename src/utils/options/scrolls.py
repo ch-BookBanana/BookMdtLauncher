@@ -35,11 +35,11 @@ class Scroll(QScrollArea):
 
     def __init__(self, parent=None, horizontal=False, margins=(0, 0, 0, 0),
                  spacing=0, align=None, content=None, content_align=None,
-                 bar_size=5, thumb_max=80, layout=True, drag=False):
+                 layout=True, drag=False):
         super().__init__(parent)
         self.horizontal = horizontal
-        self._bar_size = bar_size
-        self._thumb_max = thumb_max
+        self._bar_size = 5
+        self._thumb_min = 24
         self._thumb_px = None
         self._drag = drag
         self._drag_pos = None
@@ -117,7 +117,8 @@ class Scroll(QScrollArea):
             return
         show_h = self.viewport().width() if self.horizontal else self.viewport().height()
         track = self.scroll_slider.width() if self.horizontal else self.scroll_slider.height()
-        length = int(max(12, min(self._thumb_max, show_h * show_h / total)))
+        length = show_h * show_h / total
+        length = int(max(self._thumb_min, length))
         length = max(1, min(length, max(1, track - 1)))
         self._thumb_px = length
         # 反解 pageStep，让 Qt 画出的 thumb 正好是 length
@@ -125,7 +126,7 @@ class Scroll(QScrollArea):
         self.scroll_slider.setPageStep(page)
 
     def _place_bar(self):
-        """浮条内缩 2px，别贴着内容边缘。"""
+        """浮条内缩 2px，别贴着内容边缘；宽度由 QSS 决定。"""
         size = self._bar_size
         gap = 2
         if self.horizontal:
