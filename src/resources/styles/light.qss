@@ -131,6 +131,20 @@ QPushButton[wid="btn-action"]:disabled {
     color: #888;
     border-color: rgba(189, 189, 189, 0.5);
 }
+QPushButton[wid="btn-danger"] {
+    background: transparent;
+    border: 1px solid #e06c6c;
+    border-radius: 4px;
+    color: #e06c6c;
+    font-size: 12px;
+    padding: 0 10px;
+}
+QPushButton[wid="btn-danger"]:hover {
+    background: rgba(224, 108, 108, 0.15);
+}
+QPushButton[wid="btn-danger"]:pressed {
+    background: rgba(224, 108, 108, 0.28);
+}
 QPushButton[wid="tab"] {
     background: transparent;
     border: none;

@@ -17,6 +17,7 @@ from src.utils.events import events
 from src.utils.QDownloader import QDownloader
 from src.utils.mdtManager import mdtManager
 from src.utils.qthtimer import QThTimer
+from src.utils.options.items import Input
 from src.utils.options.scrolls import Scroll
 from src.utils.path_utils import getPath
 from src.utils.utils import (_apply_md_image, change_color, md_to_html,
@@ -391,7 +392,7 @@ class Template(QWidget):
             self.setAttribute(Qt.WA_StyledBackground, True)
 
             self.setStyleSheet('QWidget[wid_="game-card"]{border-radius:10px;}')
-            self.setProperty("wid_","download.game.classs")
+            self.setProperty("wid_","game-card")
             self.setMaximumWidth(600)
             self.init_wid()
             events.theme.changed.connect(self.lighting)
@@ -869,7 +870,7 @@ class Template(QWidget):
             self.body_layout.addStretch(1)
 
             # 名称输入框：默认 "界面名-版本"（自动去重 (1)(2)...）
-            self.input = QLineEdit()
+            self.input = Input()
             self.input.setProperty("wid", "input")
             self.input.setFixedHeight(32)
             self.input.setClearButtonEnabled(True)

@@ -56,6 +56,7 @@ from ... import palette
 from ...events import events
 from ...instanceExport import export_instance
 from ...mdtManager import mdtManager
+from ...options.items import Input
 from ...qthtimer import QThTimer
 from ...registry import registry
 from ...resources import TBT_CLOSE
@@ -169,7 +170,7 @@ class ExportInstance(QWidget):
         self.path_l.setContentsMargins(0, 0, 0, 0)
         self.path_l.setSpacing(8)
 
-        self.path = QLineEdit()
+        self.path = Input()
         self.path.setProperty("wid", "input")
         self.path.setFixedHeight(32)
         self.path.textChanged.connect(lambda _: self._refresh())

@@ -19,7 +19,19 @@ from ._init import *
 from .base import SettingItem
 from ..events import events
 from ..resources import (ACT_INTRO, ACT_OFF, ACT_ON, ACT_TIPS)
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QPainter, QPen
+from PySide6.QtWidgets import QLineEdit
+
+
+class Input(QLineEdit):
+    """单行输入框：获得焦点时全选，切回后直接输入即覆盖旧值。"""
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        # 鼠标点击的落点会晚于 focusIn，延迟到事件循环末尾再全选
+        QTimer.singleShot(0, self.selectAll)
+
 
 
 class Bool(SettingItem, QWidget):

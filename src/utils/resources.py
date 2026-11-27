@@ -39,8 +39,9 @@ __all__ = [
     "TBT_CLOSE", "TBT_MINIMIZE", "TBT_MAXIMIZE", "TBT_MAXIMIZE2",
     # 动作图标
     "ACT_TIPS", "ACT_INTRO", "ACT_ON", "ACT_OFF", "ACT_EYE", "ACT_EYE_OFF", "ACT_DL_LIST", "ACT_UNITS",
+    "ACT_REDO", "ACT_CANCEL", "ACT_CHECK",
     # 导航
-    "NAV_MENU", "NAV_LINK", "NAV_BACK",
+    "NAV_MENU", "NAV_LINK", "NAV_BACK", "NAV_BOOK",
     # 文件
     "FILE_FOLDER", "FILE_IMAGE", "FILE_GENERIC",
     # 品牌 / 背景
@@ -74,11 +75,15 @@ ACT_EYE      = "src/assets/actions/eye.png"
 ACT_EYE_OFF  = "src/assets/actions/eye-off.png"
 ACT_DL_LIST  = "src/assets/actions/dl_list.png"
 ACT_UNITS    = "src/assets/actions/units.png"
+ACT_REDO     = "src/assets/actions/redo.png"
+ACT_CANCEL   = "src/assets/actions/cancel.png"
+ACT_CHECK    = "src/assets/actions/check.png"
 
 # ─────────────────────────── 导航 src/assets/nav/ ───────────────────────────
 NAV_MENU = "src/assets/nav/menu.png"
 NAV_LINK = "src/assets/nav/link.png"
 NAV_BACK = "src/assets/nav/back.png"
+NAV_BOOK = "src/assets/nav/book.png"
 
 # ─────────────────────────── 文件 src/assets/files/ ───────────────────────────
 FILE_FOLDER  = "src/assets/files/folder.png"

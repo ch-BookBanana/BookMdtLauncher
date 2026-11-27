@@ -43,6 +43,7 @@ from ...events import events
 from ...jarImport import (upstream_version, blank_info, inspect_package, suggest_name,
                           version_text)
 from ...mdtManager import mdtManager
+from ...options.items import Input
 from ...qthtimer import QThTimer
 from ...registry import registry
 from ...resources import TBT_CLOSE
@@ -130,7 +131,7 @@ class ImportJar(QWidget):
         self.file_l.setContentsMargins(0, 0, 0, 0)
         self.file_l.setSpacing(8)
 
-        self.file = QLineEdit()
+        self.file = Input()
         self.file.setProperty("wid", "input")
         self.file.setFixedHeight(32)
         self.file.setReadOnly(True)
@@ -144,7 +145,7 @@ class ImportJar(QWidget):
 
         # 名称行：规则与下载页命名弹窗、管理页改名弹层完全同一套
         # （mdtManager.check_name 判字形、name_conflict 判占用、unique_name 加后缀）
-        self.input = QLineEdit()
+        self.input = Input()
         self.input.setProperty("wid", "input")
         self.input.setFixedHeight(32)
         self.input.setClearButtonEnabled(True)
