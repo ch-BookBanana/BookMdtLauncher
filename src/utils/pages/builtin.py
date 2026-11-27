@@ -154,7 +154,6 @@ exportInstance.register()          # core.overlays：导出实例（叠加层）
 importJar.register()               # core.overlays：导入本地 JAR（叠加层）
 dlList.register()                  # core.overlays：下载列表（浮层栈）
 # 三个下载源与列表项按钮由 game.py 里的装饰器自带登记，这里不再有 register()
-gameManager.register()             # core.stacks + 管理浮层的功能页与区块
 _register_close_ask()              # core.overlays：关闭询问（叠加层）
 
 

@@ -167,6 +167,13 @@ class _Mark:
                 is_method = bool(params) and params[0] in ("self", "cls")
             except (TypeError, ValueError):
                 is_method = False
+        if (self.scope.plugin is None and not is_method
+                and self.scope._actor() == "core"
+                and self.verb == "add" and not registry.declared(host_point)):
+            raise RuntimeError(
+                f"registrar({host_point!r}).add(): 扩展点尚未声明，"
+                f"{fn.__name__} 不会被登记。先 registry.declare({host_point!r}, ...)，"
+                f"或改用已声明的扩展点。")
         if (self.scope.plugin is None and registry.declared(host_point)
                 and not is_method and self.scope._actor() == "core"):
             # 宿主期没有 apply() 这一步：装饰器当场落到点上。

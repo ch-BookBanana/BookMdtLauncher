@@ -54,6 +54,7 @@ class NavBtn(QPushButton):
         self.icon_ = icon
         self.init_ui()
         self.init_wid()
+        self.lighting(bool(events.settings["theme"]))
         events.theme.changed.connect(self.lighting)
         events.lang.changed.connect(self.langing)
 

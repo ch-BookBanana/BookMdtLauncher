@@ -109,6 +109,43 @@ QPushButton[wid="btn-tool"]:checked {
     background: rgba(124, 124, 124, 0.5);
     border: none;
 }
+QPushButton[wid="btn-action"] {
+    background: rgb(255, 255, 255);
+    border: 1px solid rgb(189, 189, 189);
+    border-radius: 4px;
+    color: rgb(56, 56, 56);
+    font-size: 12px;
+    padding: 0 10px;
+}
+QPushButton[wid="btn-action"]:hover {
+    border-color: rgb(140, 140, 140);
+}
+QPushButton[wid="btn-action"]:pressed {
+    background: rgb(235, 235, 235);
+}
+QPushButton[wid="btn-action"]:checked {
+    background: rgb(220, 220, 220);
+    border-color: rgb(140, 140, 140);
+}
+QPushButton[wid="btn-action"]:disabled {
+    color: #888;
+    border-color: rgba(189, 189, 189, 0.5);
+}
+QPushButton[wid="tab"] {
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: rgb(100, 100, 100);
+    font-size: 12px;
+    padding: 0 8px;
+}
+QPushButton[wid="tab"]:hover {
+    color: rgb(56, 56, 56);
+}
+QPushButton[wid="tab"]:checked {
+    color: rgb(56, 56, 56);
+    border-bottom: 2px solid rgb(140, 140, 140);
+}
 QLineEdit[wid="input"] {
     background: rgb(255, 255, 255);
     border: 1px solid rgb(179, 179, 179);

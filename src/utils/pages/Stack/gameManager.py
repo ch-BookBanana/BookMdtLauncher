@@ -24,8 +24,8 @@ GameManager 是纯容器：左栏功能菜单从 core.gameManager.pages 读，�
     ├── 设置  → GameSettings（文件夹 / Java / 改名 / 删除…）
     └── …     将来加 Mods、存档之类
 
-加一页 = 写一个模块 + 在自己的 register() 里加一条 registry.add，本文件一行
-都不用动。容器入口也由本文件的 register() 交给 core.stacks（整页浮层栈）。
+加一页 = 写一个模块 + 在模块级用 @registrar("core/gameManager.pages").add(...)
+声明，本文件一行都不用动。容器入口也用装饰器交给 core.stacks。
 """
 
 import os
@@ -44,9 +44,11 @@ from src.utils.mdtManager import mdtManager
 from src.utils.options.items import Bool, Combo
 from src.utils.options.navBtn import NavBtn
 from src.utils.options.scrolls import Scroll
+from src.utils.options.tabBar import TabBar
 from src.utils.path_utils import getPath
 from src.utils.registry import Box, registry
-from src.utils.resources import FILE_FOLDER, TBT_CLOSE
+from src.BMLCore import registrar
+from src.utils.resources import FILE_FOLDER, TBT_CLOSE, BTN_SETTING
 from src.utils.utils import change_color, openFolder, primary_btn_style, t, theme_icon
 from ..Modal.exportInstance import ExportInstance
 
@@ -60,6 +62,8 @@ _FIELDS = {
 
 
 
+@registrar("core/stacks").add(
+    "gameManager", title="core.wid.pages.gameManager")
 class GameManager(QWidget):
     """**指定实例**的游戏管理浮层。
 
@@ -68,10 +72,10 @@ class GameManager(QWidget):
     而且「为什么管的是它」会藏进构造函数里 —— 出事时只看得到一个 None。
     """
 
-    def __init__(self, game, parent=None):
+    def __init__(self, box):
         super().__init__()
-        self.parent = parent
-        self.game = game
+        self.parent = box.parent
+        self.game = box.game
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.init_wid()
 
@@ -173,6 +177,8 @@ class _ElideLabel(QLabel):
         super().setText(metrics.elidedText(self._text, Qt.ElideRight, self.width()))
 
 
+@registrar("core/gameManager.pages").add(
+    "gameManager.settings", title="core.wid.pages.gameManager.settings",icon=BTN_SETTING)
 class GameSettings(Scroll):
     """游戏管理页：整页就是那层滚动区（顶部信息在内），管理项直接挂在 self.scroll_layout 上。
 
@@ -181,12 +187,12 @@ class GameSettings(Scroll):
 
     MAX_WIDTH = 600     # 内容列最大宽度，与设置页 Page 的 max-width 一致
 
-    def __init__(self, game, parent=None):
-        super().__init__(parent, margins=(30, 10, 30, 10), spacing=0,
+    def __init__(self, box):
+        super().__init__(box.parent, margins=(30, 10, 30, 10), spacing=0,
                          content_align=Qt.AlignHCenter)
         self.main.setMaximumWidth(self.MAX_WIDTH)
-        self.parent = parent
-        self.game = game
+        self.parent = box.parent
+        self.game = box.parent.game
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.init_wid()
 
@@ -267,6 +273,8 @@ class GameSettings(Scroll):
                 pass
         javaManager.unwatch()
 
+    @registrar("core/gameSettings.sections").add(
+        "gameSettings.folders")
     class Folders(QWidget):
         """数据 / 蓝图 / 模组三个文件夹入口：点一下就在文件管理器里打开对应目录。
 
@@ -280,9 +288,9 @@ class GameSettings(Scroll):
                  ("core.wid.pages.gameManage.folder.blueprint", "blueprint"),
                  ("core.wid.pages.gameManage.folder.mod", "mod"))
 
-        def __init__(self, parent=None):
-            super().__init__(parent)
-            self.parent = parent    # 所属页面：实例名从 parent.game 现取
+        def __init__(self, box):
+            super().__init__(box.parent)
+            self.parent = box.parent    # 所属页面：实例名从 parent.game 现取
             self.light = None
             self.icon = QIcon()
             self.buttons = []
@@ -900,6 +908,8 @@ class GameSettings(Scroll):
                     return
                 self._close()
 
+    @registrar("core/gameSettings.sections").add(
+        "gameSettings.java")
     class Java(Combo):
         """实例的 Java 选择行。
 
@@ -916,10 +926,10 @@ class GameSettings(Scroll):
 
         AUTO = "auto"   # 「自动匹配」在 combo 里的占位值（写回 BML.json 时落成 null）
 
-        def __init__(self, parent=None):
-            self.page = parent       # 所属的 GameSettings 页，实例名现取（改名后自动是新名）
+        def __init__(self, box):
+            self.page = box.parent   # 所属的 GameSettings 页，实例名现取（改名后自动是新名）
             self._none = False       # 一个 Java 也没嗅到：第 0 项文案改挂「无可用 Java」
-            super().__init__(parent, "core.wid.pages.setting.launcher.java.select")
+            super().__init__(box.parent, "core.wid.pages.setting.launcher.java.select")
             self.combo.popupAboutToShow.connect(self.fill)
             self.combo.activated.connect(self._apply)
             QTimer.singleShot(0, self.fill)
@@ -1021,21 +1031,100 @@ class GameSettings(Scroll):
             super().langing()   # 左侧标题
             self._texts()
 
-def register():
-    """本文件定义的东西，在这里一次性交出去。由 pages/builtin.py 调用一次。
 
-    GameManager 是**容器的入口** —— 谁要打开游戏管理，从注册表按 key 取，
-    不必 import 这个类（start.py 就是这么用的）。
-    """
-    # 管哪个实例走 Box 上下文：开浮层的人才知道（start.py 传当前显示那个）
-    registry.add("core.stacks", "core.gameManager",
-                 init=lambda b: GameManager(b.game, b.parent), title="core.wid.pages.gameManager")
+@registrar("core/gameManager.pages").add(
+    "gameManager.mods", title="Mods"
+)
+class Mods(QWidget):
+    """Mod 管理页（先只有界面，逻辑后接）。"""
 
-    registry.add("core.gameManager.pages", "core.gameManager.settings",
-                 init=lambda b: GameSettings(b.parent.game, b.parent), title="core.wid.pages.gameManager.settings")
+    TOP_HEIGHT = 84
+    TAB_HEIGHT = 36
+    BTN_W = 80
+    ACTION_W = 110
+    MAX_WIDTH = 600
 
-    # 设置页里的两个区块。本文件定义了它们，所以本文件交出去。
-    registry.add("core.gameSettings.sections", "core.gameSettings.folders",
-                 init=lambda b: GameSettings.Folders(b.parent))
-    registry.add("core.gameSettings.sections", "core.gameSettings.java",
-                 init=lambda b: GameSettings.Java(b.parent))
+    def __init__(self, box):
+        super().__init__(box.parent)
+        self.parent = box.parent
+        self.game = box.parent.game
+        self.init_wid()
+
+    def init_wid(self):
+        self.layout = QVBoxLayout(self)
+        self.layout.setContentsMargins(5, 5, 5, 5)
+        self.layout.setSpacing(0)
+        self.layout.setAlignment(Qt.AlignHCenter)
+
+        # 正文列和设置页一样限宽居中
+        self.content = QWidget()
+        self.content.setMaximumWidth(self.MAX_WIDTH)
+        self.content_layout = QVBoxLayout(self.content)
+        self.content_layout.setContentsMargins(0, 0, 0, 0)
+        self.content_layout.setSpacing(0)
+        self.layout.addWidget(self.content, 1)
+
+        # ── A：定高筛选区 ──
+        self.top = QWidget()
+        self.top.setFixedHeight(self.TOP_HEIGHT)
+        top_l = QVBoxLayout(self.top)
+        top_l.setContentsMargins(0, 0, 0, 0)
+        top_l.setSpacing(8)
+
+        row1 = QHBoxLayout()
+        row1.setContentsMargins(0, 0, 0, 0)
+        row1.setSpacing(6)
+        self.search = QLineEdit()
+        self.search.setProperty("wid", "input")
+        self.search.setFixedHeight(30)
+        row1.addWidget(self.search, 1)
+        self.search_btn = QPushButton("搜索")
+        self.search_btn.setProperty("wid", "btn-action")
+        self.search_btn.setFixedSize(self.BTN_W, 30)
+        row1.addWidget(self.search_btn, 0)
+        top_l.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.setContentsMargins(0, 0, 0, 0)
+        row2.setSpacing(6)
+        row2.setAlignment(Qt.AlignLeft)
+        self.action_btns = []
+        for text in ("打开文件夹", "从文件安装"):
+            btn = QPushButton(text)
+            btn.setProperty("wid", "btn-action")
+            btn.setFixedSize(self.ACTION_W, 28)
+            row2.addWidget(btn, 0)
+            self.action_btns.append(btn)
+
+        self.select_all_btn = QPushButton("全选")
+        self.select_all_btn.setProperty("wid", "btn-action")
+        self.select_all_btn.setFixedSize(self.ACTION_W, 28)
+        row2.addWidget(self.select_all_btn, 0)
+        self.action_btns.append(self.select_all_btn)
+        row2.addStretch(1)
+        top_l.addLayout(row2)
+        self.content_layout.addWidget(self.top, 0)
+
+        self.line = QWidget()
+        self.line.setProperty("wid", "line")
+        self.line.setFixedHeight(1)
+        self.line.setAttribute(Qt.WA_StyledBackground, True)
+        self.content_layout.addWidget(self.line, 0)
+
+        # ── B：分页栏 + 页面栈 ──
+        self.body = QWidget()
+        body_l = QVBoxLayout(self.body)
+        body_l.setContentsMargins(0, 0, 0, 0)
+        body_l.setSpacing(0)
+
+        self.tabbar = TabBar(self, scroll=False)
+        self.tabbar.setFixedHeight(self.TAB_HEIGHT)
+        self.tab_all = self.tabbar.add("全部")
+        body_l.addWidget(self.tabbar, 0)
+
+        self.stack = QStackedWidget()
+        self.stack.setProperty("wid", "stack")
+        self.scroll = Scroll(self)
+        self.stack.addWidget(self.scroll)
+        body_l.addWidget(self.stack, 1)
+        self.content_layout.addWidget(self.body, 1)

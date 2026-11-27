@@ -32,6 +32,7 @@ from ...QDownloader import QDownloader
 from ...mdtManager import mdtManager
 from ...qthtimer import QThTimer
 from ...options.scrolls import Scroll
+from ...options.tabBar import TabBar
 from ...path_utils import getPath
 from ...utils import _apply_md_image, change_color, md_to_html, t
 from ...resources import (ACT_EYE, ACT_EYE_OFF, ACT_TIPS, BTN_DOWNLOAD,
@@ -120,83 +121,11 @@ class Game(QWidget):
             self.layout.setSpacing(0)
 
             # 横向区：滚轮转为横向滚动，空白处可拖拽
-            self.scroll = Scroll(self, horizontal=True, drag=True)
-            self.layout.addWidget(self.scroll)
-
-            self.bthGroup = QButtonGroup(self)
+            self.tabs = TabBar(self, scroll=True)
+            self.layout.addWidget(self.tabs)
 
         def add_btn(self, text=None, icon=None, color=True):
-            btn = self.Btns(text, getPath(icon), self, color)
-            self.scroll.add(btn)
-            self.bthGroup.addButton(btn)
-            return btn
-
-        class Btns(QPushButton):
-            def __init__(self, text=None, icon=None, parent=None, color=True):
-                super().__init__()
-                self.parent = parent
-                self.text_ = text
-                self.icon_ = icon
-                self.colorable = color
-                self.init_ui()
-                self.init_wid()
-                events.theme.changed.connect(self.lighting)
-                self.lighting(events.theme.light)
-                events.lang.changed.connect(self.langing)
-
-            def init_ui(self):
-                self.setFixedHeight(30)
-                self.setMinimumWidth(100)
-                self.setAttribute(Qt.WA_StyledBackground, False)
-                self.setProperty("wid", "btn-text")
-                self.setCheckable(True)
-
-            def init_wid(self):
-                self.layout = QHBoxLayout(self)
-                self.layout.setContentsMargins(5, 0, 5, 0)
-                self.layout.setSpacing(5)
-
-                self.icon = QLabel()
-                self.icon.setAttribute(Qt.WA_StyledBackground, False)
-                self.icon.setFixedSize(20, 20)
-                self.icon.setScaledContents(False)
-                self.layout.addWidget(self.icon)
-                self.icon.setAlignment(Qt.AlignCenter)
-
-                self.text = QLabel()
-                self.text.setAttribute(Qt.WA_StyledBackground, False)
-                self.text.setProperty("wid", "btn-text")
-                self.langing()
-                self.layout.addWidget(self.text)
-
-            def langing(self):
-                if self.text_ is not None:
-                    self.text.setText(events.lang.get(self.text_))
-                    self.setToolTip(events.lang.get(self.text_))
-
-            def lighting(self, light: bool):
-                if self.icon_ is not None:
-                    color = QColor(120, 120, 120) if light else QColor(200, 200, 200)
-                    logo = change_color(self.icon_, color) if self.colorable else QIcon(self.icon_)
-                    pixmap = logo.pixmap(20, 20)
-
-                    if not pixmap.isNull():
-                        smooth_pixmap = pixmap.scaled(
-                            16, 16,
-                            Qt.KeepAspectRatio,
-                            Qt.FastTransformation
-                        )
-                        self.icon.setPixmap(smooth_pixmap)
-                    else:
-                        events.logger.warning(f"Failed to load pixmap for {self.icon_}")
-
-            def setText(self, _text):
-                self.text_ = _text
-                self.langing()
-
-            def setIcon(self, _icon):
-                self.icon_ = _icon
-                self.lighting(events.settings["theme"])
+            return self.tabs.add(text, icon, color=color)
 
     class Main(QWidget):
         def __init__(self, parent=None):
