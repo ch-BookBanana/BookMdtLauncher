@@ -14,74 +14,42 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-GitHub App 授权：OAuth 授权码 + PKCE(S256) + 本地回环（loopback）。
+GitHub 登录：设备码流程（8 位验证码）。
 
-为什么不再要一个 PAT
---------------------
-PAT 是长期凭据，得用户自己去网页上建、复制、粘贴：粘错了界面上看不出，权限
-给大了也没人知道，过期了还得重来一遍。GitHub App 的授权码流程把这些事全交给
-浏览器 —— 用户只点一次「登录 GitHub」，授权码由浏览器带回本机回环端口，启动器
-再拿 code + PKCE verifier 去换授权包（access_token + refresh_token）。用户
-全程不接触任何凭据；access 每 8 小时由 refresh 自动续，用户只在真的被撤销
-授权时才需要再点一次。
+不再支持 GitHub App 的 OAuth 回跳和自定义 App
+------------------------------------------------
+登录只认随启动器分发的内置 client_id，不再读取 BML/githubApp.json，用户
+不需要自己建 App、配回调地址或填 secret。登录固定走 `authorize_device()`：
+浏览器打开 GitHub 设备验证页，界面上显示 8 位验证码，用户输入后启动器轮询
+token。
 
-用户需要在 GitHub App 后台做两件事（面板里的提示文案也写了这两条）：
-  1. 把 App 的 **Authorization callback URL** 设为 `http://127.0.0.1/callback`
-     （端口任意 —— 本机回环按 RFC 8252 §7.3 允许动态端口，端口由内核分配）；
-  2. 把 App 的 client_id 与 client_secret 填进 `BML/githubApp.json`：
-        {"client_id": "Iv1.xxxxxxxx", "client_secret": "…"}
-     （secret 是 token 端点硬性要求的；桌面端留不住它，别当机密）
-
-还有一件事不在面板提示里，但必须做：App 后台要勾上
-**Expire user authorization tokens**（中文界面是「让用户授权令牌过期」），
-否则 GitHub **不会下发 refresh_token** —— access token 照样 8 小时过期，
-可手里没有续期的凭据，到点只能让用户重新登录一遍。勾上之后换 token 的
-响应里才会带 refresh_token（单次使用：刷一次就轮换出一个新的，旧的当场
-作废，所以收到就必须存下来）。
-
-PKCE 不是可选项：回环端口对本机所有进程都是敞开的，光靠 state 拦不住抢授权码
-的人。verifier 只在这个进程的内存里出现，唯一一次离开内存就是换 token 的那个
-HTTPS 请求体 —— 它不经过浏览器，也就不可能被拦在回调地址上。
-
-这里的函数**不抛异常**：网络不通、用户取消、超时、配置缺失一律收敛成
-`(ok, 中文原因, blob)`，UI 只需要看这个三元组。blob 是「授权包」而不是一个
-裸 token —— 见下面「授权包与过期判断」那一节：access 只有 8 小时，光有它
-等于把登录当成一次性的。
+设备码流程不需要回环端口和 client_secret，只需要内置 client_id；这就是它
+比网页回跳更省心的原因。
 """
 
 import base64
-import hashlib
-import html
-import json
 import logging
-import secrets
 import threading
 import time
-import urllib.parse
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from PySide6.QtCore import QCoreApplication, QObject, Qt, QUrl, Signal, Slot
 
-from .. import path_utils
 from . import secretbox
-
 __all__ = [
-    "AUTHORIZE_ENDPOINT", "TOKEN_ENDPOINT", "CALLBACK_PATH", "APP_CONFIG_REL",
+    "TOKEN_ENDPOINT", "DEVICE_CODE_ENDPOINT", "DEVICE_VERIFY_URL",
     "NETWORK_ERROR_HINT",
-    "make_code_verifier", "code_challenge", "make_state", "build_authorize_url",
-    "load_app_config", "LoopbackServer", "exchange_code", "refresh_access_token",
-    "expires_at_from", "needs_refresh", "authorize", "open_in_browser",
+    "load_app_config", "refresh_access_token", "request_device_code",
+    "authorize_device", "expires_at_from", "needs_refresh",
+    "open_in_browser",
 ]
 
-AUTHORIZE_ENDPOINT = "https://github.com/login/oauth/authorize"
 TOKEN_ENDPOINT = "https://github.com/login/oauth/access_token"
-CALLBACK_PATH = "/callback"
+DEVICE_CODE_ENDPOINT = "https://github.com/login/device/code"
+DEVICE_VERIFY_URL = "https://github.com/login/device"
 
 DEFAULT_SCOPE = "read:user"
 
 DEFAULT_TIMEOUT = 180
-
-APP_CONFIG_REL = "BML/githubApp.json"
 
 BUILTIN_CLIENT_ID = "Iv23lihqub0l2I1s17LI"
 
@@ -147,281 +115,23 @@ def _sealed_secret():
 
 
 
-def make_code_verifier():
-    """造一个 code_verifier。
-
-    token_urlsafe(64) 出 86 个字符（64 字节 → base64url 无填充），落在
-    RFC 允许的 43~128 之间，字符集就是 A-Za-z0-9-_ —— 正好是合法的那个集合。
-    """
-    return secrets.token_urlsafe(64)
-
-
-def code_challenge(verifier):
-    """S256：base64url(sha256(verifier))，去掉 '=' 填充。"""
-    digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
-
-
-def make_state():
-    """一次性的 state。
-
-    它唯一的作用是「这个回调是不是我这次发的」：回环端口谁都能连，
-    state 不对的请求一律不能当授权结果。
-    """
-    return secrets.token_urlsafe(24)
-
-
-def build_authorize_url(client_id, redirect_uri, state, challenge,
-                        scope=DEFAULT_SCOPE):
-    """拼授权页 URL（浏览器打开的就是它）。"""
-    params = {
-        "client_id": client_id,
-        "redirect_uri": redirect_uri,
-        "state": state,
-        "code_challenge": challenge,
-        "code_challenge_method": "S256",
-        "scope": scope,
-    }
-    return AUTHORIZE_ENDPOINT + "?" + urllib.parse.urlencode(params)
-
-
 # ───────────────────── Github App 凭据 ─────────────────────
 
-def _secret_from_file():
-    """从 BML/githubApp.json 里只取 client_secret（没有就返回空串）。
-
-    为什么单独一个函数：client_id 内置在源码里没问题，secret 不行 ——
-    仓库公开时它跟着源码一起公开，GitHub 的 secret scanning 还会直接把它撤销掉。
-    """
-    try:
-        with open(path_utils.getPath(APP_CONFIG_REL), "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except Exception:
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    return str(data.get("client_secret") or "").strip()
-
-
 def load_app_config():
-    """取 App 凭据：内置常量 → src/env.py → 内置密封常量 → BML/githubApp.json。
+    """取内置 App 凭据，返回 (client_id, client_secret, 错误文案)。
 
-    返回 (client_id, client_secret, 错误文案)。
-
-    三个返回值里**最多只有一个**非 None：要么拿到 client_id，要么带一句话
-    说明为什么没有。调用方不需要自己判空文件、判空字段、判坏 JSON。
-
-    四个来源的优先级是有讲究的：先让「自带一份」的用户无感可用（内置常量 /
-    密封常量），再让本机开发者随手盖掉（src/env.py，已 gitignore），最后才
-    读用户自己填的 json。拿不到 secret 时 client_id 照样能用：登录会在
-    GitHub 那侧报 incorrect_client_credentials，面板里有中文解释。
+    自定义 App 已不再支持：登录只认随启动器分发的 client_id。secret 只作为
+    optional 的增强来源，没有 secret 时 OAuth / 设备码流程仍可尝试。
     """
-    builtin = str(BUILTIN_CLIENT_ID or "").strip()
-    if builtin:
-        # 内置一份就直接用：普通用户不该为了登录去建 App、填 json
-        secret = str(BUILTIN_CLIENT_SECRET or "").strip()
-        if not secret:
-            secret = str(_LOCAL_CLIENT_SECRET or "").strip()
-        if not secret:
-            # 随二进制分发的那个：密文常量 + 三段素材，解不开就是空串
-            secret = _sealed_secret()
-        if not secret:
-            secret = _secret_from_file()
-        return builtin, (secret or None), None
-
-    path = path_utils.getPath(APP_CONFIG_REL)
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except FileNotFoundError:
-        return None, None, "还没有配置 GitHub App：请在 BML/githubApp.json 里填 client_id"
-    except Exception as e:
-        return None, None, f"BML/githubApp.json 读不出来（不是合法 JSON）：{e}"
-    if not isinstance(data, dict):
-        return None, None, "还没有配置 GitHub App：请在 BML/githubApp.json 里填 client_id"
-    client_id = str(data.get("client_id") or "").strip()
-    client_secret = str(data.get("client_secret") or "").strip() or None
+    client_id = str(BUILTIN_CLIENT_ID or "").strip()
     if not client_id:
-        return None, None, "还没有配置 GitHub App：请在 BML/githubApp.json 里填 client_id"
-    return client_id, client_secret, None
-
-
-# ───────────────────── 本地回环监听 ─────────────────────
-
-def _page(message):
-    """回调落地页：极简一屏，只用来说「可以关掉了」。"""
-    return _PAGE_TMPL.format(msg=html.escape(message))
-
-
-_PAGE_TMPL = """<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Book MDT Launcher</title>
-<style>
-  html,body{{height:100%;margin:0}}
-  body{{display:flex;align-items:center;justify-content:center;
-        font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
-        background:#f6f8fa;color:#24292f}}
-  .card{{padding:30px 42px;border-radius:12px;background:#fff;
-        box-shadow:0 2px 16px rgba(0,0,0,.08);text-align:center;font-size:15px}}
-  .t{{font-size:18px;font-weight:600;margin-bottom:8px}}
-</style>
-</head>
-<body>
-<div class="card"><div class="t">Book MDT Launcher</div><div>{msg}</div></div>
-</body>
-</html>
-"""
-
-
-class LoopbackServer:
-    """127.0.0.1 上的一次性回环监听：等浏览器把 code 带回来。
-
-    端口由内核分配（bind 到 0），所以不会跟用户机器上别的服务抢端口，也不
-    需要事先约定一个固定端口。只认 /callback 一条路径，别的一律 404 ——
-    等待期间这个端口对本机所有进程都是敞开的，能少给一个入口就少给一个。
-
-    生命周期是 start() → wait() → close()，三步都可以单独测：
-    wait() 返回 True/False（等到 / 超时或取消），结果看 .code / .error。
-    """
-
-    def __init__(self, expected_state, timeout=DEFAULT_TIMEOUT):
-        self.expected_state = expected_state
-        self.timeout = timeout
-        self.code = None
-        self.error = None
-        self.port = None
-        self._server = None
-        self._thread = None
-        self._got = threading.Event()
-
-    # ---------- 起停 ----------
-
-    def start(self):
-        """起监听并返回实际端口（调用方据此拼 redirect_uri）。"""
-        self._server = HTTPServer(("127.0.0.1", 0), self._make_handler())
-        self.port = self._server.server_address[1]
-        self._thread = threading.Thread(
-            target=self._serve, name="bml-github-oauth", daemon=True)
-        self._thread.start()
-        return self.port
-
-    def _serve(self):
-        try:
-            self._server.serve_forever(poll_interval=0.1)
-        except Exception:
-            # close() 会从别的线程关掉 socket，这里退出来就好
-            pass
-
-    def close(self):
-        """停线程 + 关 socket；重复调用安全。"""
-        srv, self._server = self._server, None
-        if srv is not None:
-            try:
-                srv.shutdown()
-            except Exception:
-                pass
-            try:
-                srv.server_close()
-            except Exception:
-                pass
-        thr, self._thread = self._thread, None
-        if thr is not None and thr is not threading.current_thread():
-            thr.join(timeout=2.0)
-
-    def __enter__(self):
-        self.start()
-        return self
-
-    def __exit__(self, *exc):
-        self.close()
-        return False
-
-    # ---------- 等待 ----------
-
-    def wait(self, cancel=None, timeout=None):
-        """等回调；拿到 code / 出错返回 True，超时或取消返回 False。
-
-        不能直接 event.wait(180)：取消是用户在别的线程按的，得让等待方每隔
-        一小会儿回来看一眼 cancel，否则「取消」要等满三分钟才生效。
-        """
-        limit = self.timeout if timeout is None else timeout
-        deadline = time.time() + limit
-        while True:
-            if cancel is not None and cancel.is_set():
-                return False
-            remain = deadline - time.time()
-            if remain <= 0:
-                return False
-            if self._got.wait(min(0.2, remain)):
-                return True
-
-    # ---------- 请求处理 ----------
-
-    def _make_handler(self):
-        owner = self
-        expected_state = self.expected_state
-
-        class _Handler(BaseHTTPRequestHandler):
-            # 回环端口上的访问不打日志：一次授权会带出好几条 noisy 的请求行
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                parsed = urllib.parse.urlparse(self.path)
-                if parsed.path == "/favicon.ico":
-                    # 浏览器会顺手来要图标。给个 404 就行，别当错误、别结束流程。
-                    self._empty(404)
-                    return
-                if parsed.path not in (CALLBACK_PATH, "/"):
-                    self._empty(404)
-                    return
-
-                query = urllib.parse.parse_qs(parsed.query)
-                got_state = (query.get("state") or [""])[0]
-                if got_state != expected_state:
-                    self._html(400, "state 校验失败，这次请求已被忽略。")
-                    return
-
-                err = (query.get("error") or [""])[0]
-                if err:
-                    owner.error = err
-                    self._html(400, "授权没有完成，可以关闭此页面。")
-                    owner._got.set()
-                    return
-
-                code = (query.get("code") or [""])[0]
-                if not code:
-                    self._html(400, "回调里没有 code，请回到启动器重新登录。")
-                    return
-
-                owner.code = code
-                self._html(200, "授权完成，可以关闭此页面。")
-                owner._got.set()
-
-            def _empty(self, status):
-                try:
-                    self.send_response(status)
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                except Exception:
-                    pass
-
-            def _html(self, status, message):
-                try:
-                    body = _page(message).encode("utf-8")
-                    self.send_response(status)
-                    self.send_header("Content-Type", "text/html; charset=utf-8")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                except Exception:
-                    # 浏览器提前断开是常事（用户点得快），不该把等待方吵醒
-                    pass
-
-        return _Handler
+        return None, None, "内置 GitHub App 未配置"
+    secret = str(BUILTIN_CLIENT_SECRET or "").strip()
+    if not secret:
+        secret = str(_LOCAL_CLIENT_SECRET or "").strip()
+    if not secret:
+        secret = _sealed_secret()
+    return client_id, (secret or None), None
 
 
 # ───────────────────── 打开系统浏览器 ─────────────────────
@@ -534,16 +244,28 @@ _BLOCKED_HINT = (NETWORK_ERROR_HINT + "：token 端点返回 404（被网络或�
 _OAUTH_ERRORS = {
     "bad_verification_code": "授权码无效或已过期，请重新登录",
     "incorrect_client_credentials":
-        "client_id 或 client_secret 不正确，请检查 BML/githubApp.json",
+        "内置 GitHub App 凭据无效，请更新启动器后重试",
     "redirect_uri_mismatch":
-        "回调地址对不上：请把 GitHub App 的 Authorization callback URL "
-        "设为 http://127.0.0.1/callback（端口任意）",
+        "当前 GitHub App 不支持网页回跳授权，正在尝试 8 位验证码",
     "unsupported_grant_type": "GitHub 不接受这次换取 token 的请求",
     "access_denied": "授权被拒绝（在授权页点了取消）",
-    "device_flow_disabled": "这个 GitHub App 没有开启 OAuth 授权",
+    "device_flow_disabled":
+        "当前 GitHub App 没有开启设备码验证（Device Flow），请在 App 设置里启用后重试",
     "unverified_user_email": "GitHub 账号还没验证邮箱",
     "bad_refresh_token": "登录已失效，请重新登录",
 }
+
+
+def _http_oauth_error(payload):
+    """把 _post_token 的 HTTP 错误 payload 变成中文。"""
+    try:
+        status, body = payload
+    except (TypeError, ValueError):
+        return f"HTTP {payload}"
+    if isinstance(body, dict) and body.get("error"):
+        return _explain_oauth_error(body.get("error"),
+                                    body.get("error_description"))
+    return f"GitHub 拒绝了请求（HTTP {status}）"
 
 
 def _explain_oauth_error(error, description=""):
@@ -558,22 +280,17 @@ def _explain_oauth_error(error, description=""):
     return desc or "GitHub 没有给出原因"
 
 
-def _post_token(data, session, timeout):
-    """POST 一次 access_token 端点，返回 (kind, payload)。
+def _post_token(data, session, timeout, endpoint=TOKEN_ENDPOINT):
+    """POST 一次 GitHub token/device 端点，返回 (kind, payload)。
 
-    换 token 与刷新 token 打的是同一个端点、同一套 JSON、同一套错误码，差别
-    只在请求体（code + verifier 还是 grant_type=refresh_token），所以请求本身
-    收在一处。失败分四种，中文话术由调用方按 kind 拼：
+    换 token、刷新 token、设备码申请和轮询打的是同一套表单 + JSON 错误，
+    差别只在 URL 和请求体，所以请求本身收在一处。失败分四种，中文话术由
+    调用方按 kind 拼：
 
         "ok"       payload 是响应 body（dict）
         "net"      payload 是异常对象（连不上 / 超时 / SSL）
         "http"     payload 是状态码（非 200）
-        "blocked"  payload 是 404：这个端点被网络/代理挡了（实测过：某些网络
-                   对 github.com/login/oauth/access_token 直接回 404 JSON，
-                   而同域的 /login/oauth/authorize 一切正常 —— 所以这不是
-                   我们请求写错了，单列一类，话术才能指向「代理」而不是
-                   「请检查参数」；这一类的文案里带 NETWORK_ERROR_HINT，
-                   于是调用方也不会把它当成「凭据失效」）
+        "blocked"  payload 是 404：这个端点被网络/代理挡了
         "json"     payload 是 None（200 但不是 JSON：多半被代理或加速器拦了）
 
     session 传 githubAPI 那个 session：它已经配好系统代理和合并后的 CA
@@ -582,11 +299,11 @@ def _post_token(data, session, timeout):
     headers = {"Accept": "application/json"}
     try:
         if session is not None:
-            resp = session.post(TOKEN_ENDPOINT, data=data,
+            resp = session.post(endpoint, data=data,
                                 headers=headers, timeout=timeout)
         else:
             import requests
-            resp = requests.post(TOKEN_ENDPOINT, data=data,
+            resp = requests.post(endpoint, data=data,
                                  headers=headers, timeout=timeout)
     except Exception as e:
         return "net", e
@@ -594,7 +311,12 @@ def _post_token(data, session, timeout):
         # 见上面 "blocked" 那一行：我们的请求体没问题，是这条路被挡了
         return "blocked", resp.status_code
     if resp.status_code != 200:
-        return "http", resp.status_code
+        # GitHub 对 device_flow_disabled 这类错误返回 400 + JSON body，不能只报状态码
+        try:
+            body = resp.json()
+        except Exception:
+            body = None
+        return "http", (resp.status_code, body)
     try:
         return "ok", resp.json()
     except Exception:
@@ -623,51 +345,18 @@ def _blob_from_body(body, now=None):
     }
 
 
-def exchange_code(client_id, code, redirect_uri, verifier, client_secret=None,
-                  session=None, timeout=30):
-    """用 code + verifier 换授权包，返回 (ok, 中文原因, blob)。
-
-    换回来的是**一个字典**而不是裸 token：GitHub App 勾了「Expire user
-    authorization tokens」之后，access_token 8 小时就过期，同一次响应里的
-    refresh_token（6 个月、单次使用 + 轮换）才是下次还能用的凭据。只要
-    access 不要 refresh，等于把这份登录当成一次性的。
-    """
-    data = {
-        "client_id": client_id,
-        "code": code,
-        "redirect_uri": redirect_uri,
-        "code_verifier": verifier,
-    }
-    if client_secret:
-        data["client_secret"] = client_secret
-    kind, payload = _post_token(data, session, timeout)
-    if kind == "net":
-        return False, f"换取 token 时{NETWORK_ERROR_HINT}：{payload}", None
-    if kind == "blocked":
-        return False, _BLOCKED_HINT, None
-    if kind == "http":
-        return False, f"GitHub 拒绝了这次换取 token 的请求（HTTP {payload}）", None
-    if kind == "json":
-        return False, "GitHub 返回的不是 JSON（可能被代理或加速器拦了）", None
-    blob = _blob_from_body(payload)
-    if blob["access"]:
-        return True, "", blob
-    return False, _explain_oauth_error(payload.get("error"),
-                                       payload.get("error_description")), None
-
-
 def refresh_access_token(client_id, refresh_token, client_secret=None,
                          session=None, timeout=30):
     """用 refresh_token 换一块新的授权包，返回 (ok, 中文原因, blob)。
 
-    响应形状与 exchange_code 一模一样，所以两处共用 _blob_from_body。
+    响应形状与设备码换 token 一模一样，所以两处共用 _blob_from_body。
 
     **单次使用 + 轮换**：成功拿到的 refresh_token 是新的，旧的当场作废。
     调用方必须把返回的整块存下来 —— 拿旧的那份再试一次只会得到
     bad_refresh_token，那时就真的只能重登了。
 
-    客户端身份：我们走的是 PKCE public client（BML/githubApp.json 通常只填
-    client_id，桌面端不放 secret），所以默认**不带 client_secret**。GitHub
+    客户端身份：我们走的是内置 App 的 public client（桌面端不放 secret），
+    所以默认**不带 client_secret**。GitHub
     文档说这个端点「可以」带 client_secret（confidential client 必带）；
     没配置就不带 —— 实测 public client 不带 secret 也能换（这一条要真连上
     GitHub 才能确认，纯本地自测只验到请求体形状）。万一哪天这个 App 被要求
@@ -691,7 +380,7 @@ def refresh_access_token(client_id, refresh_token, client_secret=None,
     if kind == "blocked":
         return False, _BLOCKED_HINT, None
     if kind == "http":
-        return False, f"GitHub 拒绝了这次刷新 token 的请求（HTTP {payload}）", None
+        return False, f"GitHub 拒绝了这次刷新 token 的请求：{_http_oauth_error(payload)}", None
     if kind == "json":
         return False, "GitHub 返回的不是 JSON（可能被代理或加速器拦了）", None
     blob = _blob_from_body(payload)
@@ -701,60 +390,97 @@ def refresh_access_token(client_id, refresh_token, client_secret=None,
                                        payload.get("error_description")), None
 
 
-# ───────────────────── 完整流程 ─────────────────────
+def request_device_code(client_id, scope=DEFAULT_SCOPE, session=None, timeout=30):
+    """申请设备码，返回 (ok, 中文原因, body)。body 里有 user_code / device_code。"""
+    data = {"client_id": client_id, "scope": scope}
+    kind, payload = _post_token(data, session, timeout,
+                                endpoint=DEVICE_CODE_ENDPOINT)
+    if kind == "net":
+        return False, f"申请验证码时{NETWORK_ERROR_HINT}：{payload}", None
+    if kind == "blocked":
+        return False, _BLOCKED_HINT, None
+    if kind == "http":
+        return False, f"GitHub 拒绝了申请验证码的请求：{_http_oauth_error(payload)}", None
+    if kind == "json":
+        return False, "GitHub 返回的不是 JSON（可能被代理或加速器拦了）", None
+    if payload.get("error"):
+        return False, _explain_oauth_error(payload.get("error"),
+                                           payload.get("error_description")), None
+    if not payload.get("device_code") or not payload.get("user_code"):
+        return False, "GitHub 没有返回设备码", None
+    return True, "", payload
 
-def authorize(scope=DEFAULT_SCOPE, timeout=DEFAULT_TIMEOUT, cancel=None,
-              open_url=None, session=None):
-    """跑一次完整授权：起监听 → 开浏览器 → 等回调 → 换授权包。
 
-    返回 (ok, message, blob)。message 是给用户看的中文；成功时为空串；
-    blob 是 exchange_code 那块授权包（含 refresh_token 与两个过期秒数换算
-    出来的时间戳），调用方要整块存下来 —— 只剩 access 的话，8 小时后就没
-    东西可续了。
-    监听一定会在返回前关掉 —— 无论走的是哪条分支。
+def authorize_device(scope=DEFAULT_SCOPE, timeout=DEFAULT_TIMEOUT, cancel=None,
+                     open_url=None, session=None, on_code=None):
+    """设备码授权（8 位验证码），返回 (ok, message, blob)。
 
-    cancel 是一个 threading.Event：置位即视为用户取消（关面板就会置它）。
-    open_url 可以注入一个假的「打开浏览器」，测试里用它避开真实外跳。
+    on_code(user_code, verification_uri) 会在拿到码后立刻调用；UI 必须在
+    主线程把它显示出来，因为轮询期间用户要照着输入。
     """
-    client_id, client_secret, err = load_app_config()
+    client_id, _secret, err = load_app_config()
     if err:
         return False, err, None
 
-    state = make_state()
-    verifier = make_code_verifier()
-    server = None
-    try:
-        server = LoopbackServer(state, timeout=timeout)
-        try:
-            port = server.start()
-        except OSError as e:
-            return False, f"没能在 127.0.0.1 上打开本地端口：{e}", None
+    ok, message, data = request_device_code(client_id, scope, session=session)
+    if not ok:
+        return False, message, None
 
-        redirect_uri = f"http://127.0.0.1:{port}{CALLBACK_PATH}"
-        url = build_authorize_url(client_id, redirect_uri, state,
-                                  code_challenge(verifier), scope)
-        opener = open_url or open_in_browser
+    user_code = str(data.get("user_code") or "")
+    verification_uri = str(data.get("verification_uri") or DEVICE_VERIFY_URL)
+    expires_in = int(data.get("expires_in") or 900)
+    interval = max(1, int(data.get("interval") or 5))
+
+    if on_code is not None:
         try:
-            opened = bool(opener(url))
+            on_code(user_code, verification_uri)
         except Exception:
-            opened = False
-        if not opened:
-            return False, "打不开系统浏览器，请手动打开这个地址完成授权：" + url, None
+            pass
 
-        if not server.wait(cancel=cancel):
-            if cancel is not None and cancel.is_set():
+    opener = open_url or open_in_browser
+    try:
+        opened = bool(opener(verification_uri))
+    except Exception:
+        opened = False
+    if not opened:
+        return False, ("打不开系统浏览器，请手动打开 "
+                       f"{verification_uri} 并输入验证码 {user_code}"), None
+
+    deadline = time.time() + expires_in
+    while time.time() < deadline:
+        if cancel is not None:
+            if cancel.wait(interval):
                 return False, "已取消授权", None
-            return False, f"等待授权超时（{int(timeout)} 秒），请重试", None
-        if server.error:
-            return False, "授权没有完成：" + _explain_oauth_error(server.error), None
-        if not server.code:
-            return False, "没有拿到授权码，请重试", None
+        else:
+            time.sleep(interval)
 
-        return exchange_code(client_id, server.code, redirect_uri, verifier,
-                             client_secret=client_secret, session=session)
-    except Exception as e:
-        # 这一层兜的是「意料之外」：任何异常都不该冒到 UI 线程上去
-        return False, f"授权流程出错：{e}", None
-    finally:
-        if server is not None:
-            server.close()
+        poll = {
+            "client_id": client_id,
+            "device_code": data.get("device_code"),
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+        }
+        kind, payload = _post_token(poll, session, 30)
+        if kind == "net":
+            return False, f"等待验证时{NETWORK_ERROR_HINT}：{payload}", None
+        if kind == "blocked":
+            return False, _BLOCKED_HINT, None
+        if kind == "http":
+            return False, f"GitHub 拒绝了验证请求：{_http_oauth_error(payload)}", None
+        if kind == "json":
+            return False, "GitHub 返回的不是 JSON（可能被代理或加速器拦了）", None
+
+        if payload.get("access_token"):
+            return True, "", _blob_from_body(payload)
+        error = (payload.get("error") or "").strip().lower()
+        if error == "authorization_pending":
+            continue
+        if error == "slow_down":
+            interval += 5
+            continue
+        if error == "expired_token":
+            return False, "验证码已过期，请重新登录", None
+        if error == "access_denied":
+            return False, "授权被拒绝（在验证页点了取消）", None
+        return False, _explain_oauth_error(error,
+                                           payload.get("error_description")), None
+    return False, "验证码已过期，请重新登录", None

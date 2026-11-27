@@ -19,8 +19,15 @@ scrim:      #78000000
 QWidget {
     background: rgb(43, 43, 43);
 }
+QWidget[wid="panel"] {
+    background: rgb(55, 55, 55);
+}
 QWidget[wid="panel-alt"] {
     background: rgb(55, 55, 55);
+}
+QWidget[wid="card"] {
+    background: rgb(43, 43, 43);
+    border-radius: 8px;
 }
 /* 纯布局容器：不画自己的底，露出宿主面板。
    上面那条 QWidget 规则会把每一层裸 QWidget 都刷成 rgb(43,43,43)，

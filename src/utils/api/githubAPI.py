@@ -90,6 +90,7 @@ class GithubAPI(QObject):
     timesreset = Signal(str)
     authChanged = Signal()
     authExpired = Signal()
+    deviceCode = Signal(str, str)
 
     def __init__(self, auth=None):
         super().__init__()
@@ -235,9 +236,9 @@ class GithubAPI(QObject):
 
 
     def authorize(self, settings=None, scope=None, timeout=None):
-        """跑一次 GitHub App 授权，返回 (ok, 中文原因, blob)。
+        """跑一次 GitHub 设备码登录，返回 (ok, 中文原因, blob)。
 
-        这个调用会阻塞到用户把浏览器里的授权点完（最多 timeout 秒），
+        这个调用会阻塞到用户把浏览器里的 8 位验证码输完（最多 timeout 秒），
         所以只能从后台线程调（UI 那边走 QThTimer.task）。
         拿到授权包后：内存里加密存一份 → settings 里落盘一份 → 通知界面重画。
         """
@@ -254,7 +255,11 @@ class GithubAPI(QObject):
                 kwargs["scope"] = scope
             if timeout is not None:
                 kwargs["timeout"] = timeout
-            ok, message, blob = githubAuth.authorize(**kwargs)
+            # 不再走 App 的 OAuth 回跳：只保留 8 位设备验证码。
+            ok, message, blob = githubAuth.authorize_device(
+                **kwargs,
+                on_code=lambda code, url: self.deviceCode.emit(code, url),
+            )
         finally:
             self._auth_cancel = None
         if not ok or not blob or not blob.get("access"):

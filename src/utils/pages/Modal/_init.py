@@ -21,78 +21,120 @@ from PySide6.QtWidgets import QWidget, QGridLayout
 from src.utils.events import events
 
 
+class _OverlayLayer(QWidget):
+    """一页浮层自带的全屏事件屏障。
+
+    每层都是一个铺满遮罩的 QWidget，页面只是它里面的子控件；这样叠第二层时
+    点击不会落到下层页面，第二层还会在同一条遮罩上再压一层暗色。
+    """
+
+    def __init__(self, parent, alpha):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setAttribute(Qt.WA_NoMousePropagation, True)
+        self.setObjectName("overlayLayer")
+        if alpha:
+            self.setStyleSheet(
+                "QWidget#overlayLayer {"
+                f"background-color: rgba(0, 0, 0, {alpha});"
+                "}")
+        self.layout = QGridLayout(self)
+        self.layout.setContentsMargins(0, 0, 0, 0)
+        self.layout.setSpacing(0)
+        self.layout.setAlignment(Qt.AlignCenter)
+
+    def mousePressEvent(self, event):
+        # 铺满的层自己吃掉点击，事件不往父级/下层走
+        events.emit("dragRequested", "begin", event)
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        events.emit("dragRequested", "move", event)
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        events.emit("dragRequested", "end", event)
+        event.accept()
+
+
 class FloatingOverlay(QWidget):
     """叠加形悬浮窗：注册方式与 FloatingStack 相同（add_page/pop_page/clear + close_page 闭包），
-    但页面为叠加显示（后进者盖在上层、互不销毁），样式参照 GithubSetting（全屏半透明遮罩+居中）。"""
-    def __init__(self,parent=None):
+    但页面为叠加显示（后进者盖在上层、互不销毁）。
+    每一页都有自己的全屏层，所以双层时每层各有一层遮罩，点击不会穿到下一层。"""
+
+    def __init__(self, parent=None):
         super().__init__(parent)
         self.parent = parent
         self.setAttribute(Qt.WA_StyledBackground, True)
-        # wid_ 是内联样式的作用域标记：下面这条规则只命中这层遮罩，不会级联给
-        # 子控件；主题 qss 只认 wid，也不会套过来。
         self.setProperty("wid_", "scrim")
-        self.setStyleSheet('QWidget[wid_="scrim"]{background-color: rgba(0,0,0,0.5);}')
+        self.setStyleSheet(
+            'QWidget[wid_="scrim"]{background-color: rgba(0,0,0,0.5);}')
         self._pages = []
+        self._layers = {}
         self.init_wid()
         self.hide()
 
     def init_wid(self):
-        # 所有页面置于同一格子：重叠显示、居中，后添加者在上层
         self.layout = QGridLayout(self)
-        self.layout.setContentsMargins(0,0,0,0)
+        self.layout.setContentsMargins(0, 0, 0, 0)
         self.layout.setSpacing(0)
         self.layout.setAlignment(Qt.AlignCenter)
 
-    def add_page(self,wid):
-        # 入叠：添加页面并提到最上层（已在叠中则仅重新提到最上层，_pages 始终按层序排列）
+    def add_page(self, wid):
         if wid in self._pages:
-            self._pages.remove(wid)
-        else:
-            self.layout.addWidget(wid,0,0,Qt.AlignCenter)
-            # 页面（小窗口）截断鼠标事件冒泡：点其空白处不应传到遮罩触发窗口拖动
-            wid.setAttribute(Qt.WA_NoMousePropagation, True)
-            def close_page():
-                self.pop_page(wid)
-            wid.close_page = close_page
+            self.pop_page(wid, deletable=False)
+
+        wid.setAttribute(Qt.WA_NoMousePropagation, True)
+
+        def close_page():
+            self.pop_page(wid)
+
+        wid.close_page = close_page
+
+        # 第一层只借用宿主遮罩；第二层起每层再叠一层暗色
+        alpha = 0.0 if not self._pages else 0.35
+        layer = _OverlayLayer(self, alpha)
+        layer.layout.addWidget(wid, 0, 0, Qt.AlignCenter)
+        self.layout.addWidget(layer, 0, 0)
+        self._layers[wid] = layer
         self._pages.append(wid)
+
+        layer.show()
         wid.show()
-        wid.raise_()
+        layer.raise_()
         self.show()
 
     def pop_page(self, wid=None, deletable=True):
-        # 出叠：移除指定页面（缺省为最上层），露出下层页面；deletable=True 销毁，False 仅移出保留实例
         if wid is None:
             wid = self._pages[-1] if self._pages else None
         if wid is None or wid not in self._pages:
             return
         self._pages.remove(wid)
-        self.layout.removeWidget(wid)
+        layer = self._layers.pop(wid, None)
+        if layer is not None:
+            self.layout.removeWidget(layer)
+            layer.layout.removeWidget(wid)
+            layer.hide()
+        wid.setParent(None)
         wid.hide()
         on_close = getattr(wid, "on_close", None)
         if on_close is not None:
             on_close()
         if deletable:
             wid.deleteLater()
+        if layer is not None:
+            layer.deleteLater()
         if self._pages:
-            self._pages[-1].raise_()
+            self._layers[self._pages[-1]].raise_()
         else:
             self.hide()
 
     def clear(self, deletable=True):
-        # 清空全部叠加页面；deletable=True 销毁页面，False 仅移出保留实例
         while self._pages:
-            wid = self._pages.pop(0)
-            self.layout.removeWidget(wid)
-            wid.hide()
-            on_close = getattr(wid, "on_close", None)
-            if on_close is not None:
-                on_close()
-            if deletable:
-                wid.deleteLater()
+            self.pop_page(self._pages[0], deletable=deletable)
         self.hide()
 
     def showEvent(self, event):
-        # 显示时提层，盖过 floatingStack 等覆盖控件
         super().showEvent(event)
         self.raise_()
 

@@ -16,14 +16,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 GitHub 设置浮层：登录/退出、账号信息、rate 余量、延迟测试。
 
-登录方式换成了 GitHub App 授权（OAuth 授权码 + PKCE + 本地回环，见
-api/githubAuth.py）：用户点一下「登录 GitHub」，浏览器里点授权，凭据由回环
-端口带回启动器。这里没有、也不该有「粘贴 token」的输入框 —— 手输长期凭据
-既有泄漏风险，又会让用户在权限上做没必要的取舍。
+登录方式为 GitHub 8 位设备验证码（见 api/githubAuth.py）：用户点一下
+「登录 GitHub」，浏览器打开 GitHub 验证页，面板显示验证码，输入后完成登录。
+这里没有、也不该有「粘贴 token」的输入框 —— 手输长期凭据既有泄漏风险，
+又会让用户在权限上做没必要的取舍。
 
-需要用户在 GitHub App 后台配的两件事写在面板顶部的提示条里
-（Authorization callback URL = http://127.0.0.1，端口任意；client_id 填进
-BML/githubApp.json）。
+不再支持 GitHub App OAuth 回跳或自定义 App，用户不需要配置
+BML/githubApp.json 或回调地址。
 
 原先长在 main.py 里（Window.GithubSetting，约 690 行），由 Window 在启动时
 **建好并一直攥着**，打开它的按钮直接点 Window 的方法 —— 窗口因此认识这个类，
@@ -34,21 +33,22 @@ BML/githubApp.json）。
 """
 
 import os
-import time
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPushButton,
+from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout,
+                               QLabel, QPushButton, QSizePolicy,
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from shiboken6 import isValid
 
+from src.utils.api.githubAuth import open_in_browser
 from src.utils.events import events
 from src.utils.options.scrolls import Scroll
 from src.utils.path_utils import getPath
 from src.utils.qthtimer import QThTimer
 from src.utils.registry import Box, registry
-from src.utils.resources import ACT_TIPS, TBT_CLOSE
+from src.utils.resources import (ACT_TIPS, BRAND_GITHUB, TBT_CLOSE)
 from src.utils.utils import change_color, theme_icon
 
 
@@ -70,20 +70,6 @@ def sync_rate_from_api():
     }
 
 
-def fmt_expires(expires_at):
-    """把 epoch 秒换成本地时间的「YYYY-MM-DD HH:MM」；没有到期时间返回空串。
-
-    access token 只有 8 小时，面板上必须让人一眼看到「到什么时候为止」——
-    否则「昨天还能搜，今天要重登」看起来就像凭空掉线。
-    只在打开面板与每次请求失败后刷新显示，不做秒级倒计时：那需要一个常驻
-    定时器，而这块信息一分钟内也不会变。
-    """
-    try:
-        return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(expires_at)))
-    except (TypeError, ValueError, OSError):
-        return ""
-
-
 def clear_token_data():
     """退出登录：授权包（内存 + settings）与上一个账号的 rate/用户信息一起清掉。
 
@@ -96,13 +82,248 @@ def clear_token_data():
     s["rate"]["search"] = {"remaining": None, "reset": []}
 
 
+class StatusLabel(QLabel):
+    """空文本时自动收起，避免状态区留下一条无意义的空行。"""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setVisible(bool(text))
+
+    def setText(self, text):
+        super().setText(text)
+        self.setVisible(bool(text))
+
+
+class DeviceCodeBoxes(QWidget):
+    """8 个验证码格子，4-4 分组；支持拖动选中 + Ctrl+C。"""
+
+    BOX_W = 34
+    BOX_H = 48
+    GAP = 6
+    DASH = 10
+
+    def __init__(self, code, parent=None):
+        super().__init__(parent)
+        self.code = code.replace("-", "").replace(" ", "")
+        self._anchor = None
+        self._cursor = None
+        self.setFixedSize(8 * self.BOX_W + 7 * self.GAP + self.DASH,
+                          self.BOX_H)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setToolTip("拖动选择验证码，Ctrl+C 复制")
+        events.theme.changed.connect(lambda *_: self.update())
+
+    def _rects(self):
+        x = 0
+        for index in range(8):
+            if index == 4:
+                x += self.DASH
+            yield index, QRect(x, 0, self.BOX_W, self.BOX_H)
+            x += self.BOX_W + self.GAP
+
+    def _index_at(self, x):
+        last = 0
+        for index, rect in self._rects():
+            if x < rect.left():
+                return last
+            if rect.contains(x, self.BOX_H // 2):
+                return index
+            last = index
+        return 7
+
+    def _selection(self):
+        if self._anchor is None or self._cursor is None:
+            return None
+        return sorted((self._anchor, self._cursor))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            index = self._index_at(event.position().x())
+            self._anchor = self._cursor = index
+            self.setFocus()
+            self.update()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() & Qt.LeftButton and self._anchor is not None:
+            self._cursor = self._index_at(event.position().x())
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.modifiers() & Qt.ControlModifier:
+            if event.key() == Qt.Key_C:
+                selection = self._selection()
+                if selection is not None:
+                    lo, hi = selection
+                    QApplication.clipboard().setText(
+                        self.code[lo:hi + 1])
+                    event.accept()
+                    return
+            if event.key() == Qt.Key_A:
+                self._anchor, self._cursor = 0, 7
+                self.update()
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        light = bool(events.settings.get("theme"))
+        fg = QColor("#111111" if light else "#f2f2f2")
+        border = QColor("#bdbdbd" if light else "#555555")
+        selection = self._selection()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        font = painter.font()
+        font.setPointSize(22)
+        font.setBold(True)
+        painter.setFont(font)
+        for index, rect in self._rects():
+            selected = (selection is not None
+                        and selection[0] <= index <= selection[1])
+            if selected:
+                painter.setBrush(QColor(74, 158, 255, 50))
+                painter.setPen(Qt.NoPen)
+                painter.drawRoundedRect(rect, 7, 7)
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(border, 1))
+            painter.drawRoundedRect(rect, 7, 7)
+            if index < len(self.code):
+                painter.setPen(fg)
+                painter.drawText(rect, Qt.AlignCenter, self.code[index])
+            if index == 3:
+                # 画在第三格右侧的间隙，而不是占用一个字符位
+                dash_rect = QRect(rect.right() + 2, 0, self.GAP + 2, self.BOX_H)
+                painter.setPen(border)
+                painter.drawText(dash_rect, Qt.AlignCenter, "-")
+
+
+class LatencyBadge(QWidget):
+    """延迟结果：网络/转圈图标 + 状态色文字，无胶囊底。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._text = "-ms"
+        self._level = "neutral"
+        self._bars = 4
+        self._light = bool(events.settings["theme"])
+        self._angle = 0
+        self.setFixedSize(100, 30)
+        self.setAttribute(Qt.WA_StyledBackground, False)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        layout.addStretch(1)
+        self.icon = QLabel()
+        self.icon.setFixedSize(16, 16)
+        layout.addWidget(self.icon, 0)
+        self.text = QLabel()
+        self.text.setFixedWidth(74)
+        self.text.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.text.setStyleSheet("font-size: 12px;")
+        layout.addWidget(self.text, 0)
+        self._timer = QTimer(self)
+        self._timer.setInterval(40)
+        self._timer.timeout.connect(self._tick)
+        events.theme.changed.connect(self.lighting)
+        self.lighting(self._light)
+
+    def set_status(self, text, level="neutral", bars=None):
+        self._text = text
+        self._level = level
+        if bars is None:
+            bars = {"success": 4, "warning": 2, "danger": 1}.get(level, 4)
+        self._bars = max(0, min(4, int(bars)))
+        if level == "checking":
+            self._timer.start()
+        else:
+            self._timer.stop()
+        self._render()
+
+    def lighting(self, light):
+        self._light = bool(light)
+        self._render()
+
+    def _tick(self):
+        self._angle = (self._angle + 30) % 360
+        self._render_icon()
+
+    def _colors(self):
+        if self._level == "success":
+            return "#4caf50"
+        if self._level == "danger":
+            return "#e06c6c"
+        if self._level == "warning":
+            return "#ff9800"
+        if self._level == "checking":
+            return "#8ab4f8"
+        return "#8a8a8a"
+
+    def _render(self):
+        color = self._colors()
+        self.text.setText(self._text)
+        self.text.setStyleSheet(f"font-size: 12px; color: {color};")
+        self.setToolTip(self._text)
+        self._render_icon()
+
+    def _render_icon(self):
+        color = QColor(self._colors())
+        pix = QPixmap(16, 16)
+        pix.fill(Qt.transparent)
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        pen = QPen(color, 1.8)
+        pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(pen)
+        if self._level == "checking":
+            painter.drawArc(3, 3, 10, 10, self._angle * 16, 270 * 16)
+        else:
+            # 信号/流量：四根柱状信号，只点亮当前信号强度
+            dim = QColor(color)
+            dim.setAlpha(55)
+            painter.setPen(Qt.NoPen)
+            for index, (x, height) in enumerate(((1, 5), (5, 8), (9, 11), (13, 14))):
+                painter.setBrush(color if index < self._bars else dim)
+                painter.drawRoundedRect(x, 15 - height, 2, height, 1, 1)
+        painter.end()
+        self.icon.setPixmap(pix)
+
+
 class GithubSetting(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.parent = parent
         self.init_ui()
         self.init_wid()
+        self.device_overlay = None
+        self.panel.body.content.deviceCode.connect(self.show_device_code)
+        self.panel.body.content.deviceFinished.connect(self.close_device_overlay)
         self.hide()
+
+    def show_device_code(self, code, url):
+        self.close_device_overlay()
+        self.device_overlay = self.DeviceCode(self, code, url)
+        events.emit("overlayRequested", self.device_overlay)
+
+    def close_device_overlay(self):
+        if self.device_overlay is not None:
+            overlay, self.device_overlay = self.device_overlay, None
+            events.emit("overlayClosed", overlay, True)
+
+    def cancel_device(self):
+        try:
+            events.githubAPI.cancel_authorize()
+        except Exception:
+            pass
+        self.close_device_overlay()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
 
     def init_ui(self):
         # 遮罩与居中由所属叠加浮层（FloatingOverlay）统一提供，本页仅承载 Panel
@@ -136,7 +357,112 @@ class GithubSetting(QWidget):
             events.githubAPI.cancel_authorize()
         except Exception:
             pass
+        self.close_device_overlay()
         events.emit("overlayClosed", self, True)
+
+    class DeviceCode(QWidget):
+        """二级浮层：显示 8 位验证码，不另开窗口。"""
+
+        def __init__(self, owner, code, url):
+            super().__init__(None)
+            self.owner = owner
+            self.code = code
+            self.url = url
+            self.setFixedSize(420, 280)
+            self.setAttribute(Qt.WA_StyledBackground, True)
+            self.setProperty("wid", "panel")
+            self.setObjectName("deviceCodeOverlay")
+            self.setStyleSheet(
+                "QWidget#deviceCodeOverlay { border-radius: 14px; }")
+            QApplication.clipboard().setText(self.code)
+            self.init_wid()
+            self.langing()
+            events.lang.changed.connect(self.langing)
+
+        def init_wid(self):
+            layout = QVBoxLayout(self)
+            layout.setContentsMargins(22, 18, 22, 18)
+            layout.setSpacing(0)
+
+            header = QHBoxLayout()
+            header.setContentsMargins(0, 0, 0, 0)
+            header.setSpacing(10)
+
+            brand = QLabel()
+            brand.setFixedSize(30, 30)
+            brand.setPixmap(QPixmap(getPath(BRAND_GITHUB)).scaled(
+                30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            header.addWidget(brand, 0, Qt.AlignTop)
+
+            titles = QVBoxLayout()
+            titles.setContentsMargins(0, 0, 0, 0)
+            titles.setSpacing(2)
+            self.title_label = QLabel()
+            self.title_label.setProperty("wid", "text")
+            self.title_label.setStyleSheet("font-size: 16px; font-weight: bold;")
+            titles.addWidget(self.title_label, 0)
+            self.tip_label = QLabel()
+            self.tip_label.setProperty("wid", "title")
+            self.tip_label.setStyleSheet("font-size: 11px;")
+            self.tip_label.setWordWrap(True)
+            titles.addWidget(self.tip_label, 0)
+            header.addLayout(titles, 1)
+
+            self.close_btn = QPushButton()
+            self.close_btn.setFixedSize(24, 24)
+            self.close_btn.setProperty("wid", "btn-tool")
+            self.close_btn.setIcon(QIcon(change_color(
+                getPath(TBT_CLOSE), theme_icon(bool(events.settings["theme"]))).pixmap(24, 24)))
+            self.close_btn.clicked.connect(self.owner.cancel_device)
+            header.addWidget(self.close_btn, 0, Qt.AlignTop)
+
+            layout.addLayout(header)
+            layout.addSpacing(16)
+
+            self.code_boxes = DeviceCodeBoxes(self.code)
+            layout.addWidget(self.code_boxes, 0, Qt.AlignHCenter)
+
+            layout.addSpacing(10)
+            url = QLabel(
+                f'<a href="{self.url}" style="color:#8a8a8a; text-decoration:none;">'
+                f'{self.url}</a>')
+            url.setProperty("wid", "title")
+            url.setAlignment(Qt.AlignCenter)
+            url.setStyleSheet("font-size: 10px;")
+            url.setOpenExternalLinks(True)
+            layout.addWidget(url, 0)
+
+            layout.addStretch(1)
+            bottom = QVBoxLayout()
+            bottom.setContentsMargins(0, 0, 0, 0)
+            bottom.setSpacing(6)
+            bottom.setAlignment(Qt.AlignHCenter)
+            copy_btn = QPushButton()
+            copy_btn.setProperty("wid", "btn-action")
+            copy_btn.setFixedSize(150, 30)
+            copy_btn.clicked.connect(
+                lambda: QApplication.clipboard().setText(self.code))
+            open_btn = QPushButton()
+            open_btn.setProperty("wid", "btn-action")
+            open_btn.setFixedSize(150, 30)
+            open_btn.clicked.connect(lambda: open_in_browser(self.url))
+            self.copy_btn = copy_btn
+            self.open_btn = open_btn
+            bottom.addWidget(copy_btn, 0, Qt.AlignHCenter)
+            bottom.addWidget(open_btn, 0, Qt.AlignHCenter)
+            layout.addLayout(bottom)
+
+        def langing(self):
+            self.title_label.setText(events.lang.get("core.github.settings.device.title"))
+            self.tip_label.setText(events.lang.get("core.github.settings.device.copied"))
+            self.copy_btn.setText(events.lang.get("core.github.settings.device.copyAgain"))
+            self.open_btn.setText(events.lang.get("core.github.settings.device.open"))
+            self.code_boxes.setToolTip(events.lang.get("core.github.settings.device.selectTip"))
+            self.close_btn.setToolTip(events.lang.get("core.wid.top.close"))
+
+        def closeEvent(self, event):
+            self.owner.close_device_overlay()
+            super().closeEvent(event)
 
     class Panel(QWidget):
         def __init__(self, parent=None):
@@ -148,11 +474,13 @@ class GithubSetting(QWidget):
             self.githubAPI.refreshed.connect(self._on_rate_refreshed)
             self.githubAPI.authChanged.connect(self.body.content._on_auth_changed)
             self.githubAPI.authExpired.connect(self.body.content._on_auth_expired)
+            self.githubAPI.deviceCode.connect(self.body.content._on_device_code)
 
 
         def init_ui(self):
-            self.setFixedSize(520,365)
+            self.setFixedSize(520, 365)
             self.setAttribute(Qt.WA_StyledBackground, True)
+            self.setProperty("wid", "panel")
 
         def _on_rate_refreshed(self):
             sync_rate_from_api()
@@ -240,6 +568,9 @@ class GithubSetting(QWidget):
                 self.layout.addWidget(self.content)
 
             class Content(Scroll):
+                deviceCode = Signal(str, str)
+                deviceFinished = Signal()
+
                 def __init__(self, parent=None):
                     super().__init__(parent, margins=(20, 20, 20, 20), spacing=10)
                     self.parent = parent
@@ -250,61 +581,80 @@ class GithubSetting(QWidget):
 
                 def init_wid(self):
                     self.layout = self.scroll_layout
-                    self.l1w = QWidget()
-                    self.layout.addWidget(self.l1w)
-                    self.l1 =QHBoxLayout(self.l1w)
-                    self.l1.setContentsMargins(0, 0, 0, 0)
-                    self.l1.setSpacing(0)
+                    self.layout.setSpacing(0)
+
+                    self.accountCard = QWidget()
+                    self.accountCard.setAttribute(Qt.WA_StyledBackground, True)
+                    self.accountCard.setProperty("wid", "card")
+                    account_l = QGridLayout(self.accountCard)
+                    account_l.setContentsMargins(14, 12, 14, 12)
+                    account_l.setHorizontalSpacing(12)
+                    account_l.setVerticalSpacing(4)
+                    account_l.setColumnMinimumWidth(0, 84)
+                    account_l.setColumnStretch(1, 1)
 
                     self.headIcon = QLabel()
-                    self.headIcon.setProperty("wid","image")
-                    self.headIcon.setFixedSize(84,84)
+                    self.headIcon.setProperty("wid", "image")
+                    self.headIcon.setFixedSize(84, 84)
                     self.headIcon.setStyleSheet("border-radius:42px;")
-                    self.l1.addWidget(self.headIcon,0)
+                    account_l.addWidget(self.headIcon, 0, 0, 2, 1)
 
                     self.l1_l1w = QWidget()
-                    self.l1.addWidget(self.l1_l1w,1)
-
                     self.l1_l1 = QVBoxLayout(self.l1_l1w)
-                    self.l1_l1.setContentsMargins(10, 0, 0, 0)
-                    self.l1_l1.setSpacing(5)
+                    self.l1_l1.setContentsMargins(0, 0, 0, 0)
+                    self.l1_l1.setSpacing(4)
                     self.l1_l1.setAlignment(Qt.AlignTop)
+                    account_l.addWidget(self.l1_l1w, 0, 1)
 
                     self.userName = QLabel("User-Name")
-                    self.userName.setProperty("wid","text")
+                    self.userName.setProperty("wid", "text")
                     self.userName.setStyleSheet("font-size: 22px;")
                     self.userName.setAlignment(Qt.AlignLeft)
-                    self.userName.setFixedHeight(24)
-                    self.l1_l1.addWidget(self.userName,0)
+                    self.userName.setFixedHeight(28)
+                    self.userName.setMinimumWidth(0)
+                    self.userName.setSizePolicy(
+                        QSizePolicy.Ignored, QSizePolicy.Preferred)
+                    self.l1_l1.addWidget(self.userName, 0)
 
-                    self.tokenStatus = QLabel("")
-                    self.tokenStatus.setProperty("wid","title")
-                    self.tokenStatus.setStyleSheet("font-size: 11px;")
+                    self.tokenStatus = StatusLabel()
+                    self.tokenStatus.setProperty("wid", "title")
+                    self.tokenStatus.setStyleSheet("font-size: 12px;")
                     self.tokenStatus.setAlignment(Qt.AlignLeft)
-                    self.tokenStatus.setFixedHeight(14)
-                    self.l1_l1.addWidget(self.tokenStatus,0)
+                    self.tokenStatus.setFixedHeight(18)
+                    self.tokenStatus.setMinimumWidth(0)
+                    self.tokenStatus.setSizePolicy(
+                        QSizePolicy.Ignored, QSizePolicy.Preferred)
+                    self.l1_l1.addWidget(self.tokenStatus, 0)
+                    self.l1_l1.addStretch(1)
 
-                    self.l1_l1_l1w = QWidget()
-                    self.l1_l1.addWidget(self.l1_l1_l1w,1)
+                    self.tokenStack = QStackedWidget()
+                    self.tokenStack.setFixedSize(120, 28)
+                    account_l.addWidget(self.tokenStack, 0, 2, Qt.AlignTop)
 
-                    self.l1_l1_l1 = QHBoxLayout(self.l1_l1_l1w)
-                    self.l1_l1_l1.setContentsMargins(0, 0, 0, 0)
-                    self.l1_l1_l1.setSpacing(5)
+                    self.loginW = QWidget()
+                    self.loginL = QHBoxLayout(self.loginW)
+                    self.loginL.setContentsMargins(0, 0, 0, 0)
+                    self.loginBtn = QPushButton()
+                    self.loginBtn.setProperty("wid", "btn")
+                    self.loginBtn.setFixedSize(120, 28)
+                    self.loginBtn.clicked.connect(self._login)
+                    self.loginL.addWidget(self.loginBtn, 0)
+                    self.tokenStack.addWidget(self.loginW)
 
-                    self.coreBadge = QLabel()
-                    self.coreBadge.setProperty("wid","badge")
-                    self.coreBadge.setFixedHeight(20)
-                    self.l1_l1_l1.addWidget(self.coreBadge,0)
+                    self.tokenDisplayW = QWidget()
+                    self.tokenDisplayL = QHBoxLayout(self.tokenDisplayW)
+                    self.tokenDisplayL.setContentsMargins(0, 0, 0, 0)
+                    self.logoutBtn = QPushButton()
+                    self.logoutBtn.setProperty("wid", "btn")
+                    self.logoutBtn.setFixedSize(120, 28)
+                    self.logoutBtn.clicked.connect(self._logout)
+                    self.tokenDisplayL.addWidget(self.logoutBtn, 0)
+                    self.tokenStack.addWidget(self.tokenDisplayW)
 
-                    self.searchBadge = QLabel()
-                    self.searchBadge.setProperty("wid","badge")
-                    self.searchBadge.setFixedHeight(20)
-                    self.l1_l1_l1.addWidget(self.searchBadge,0)
+                    self.layout.addWidget(self.accountCard, 0)
 
-                    self.l1_l1_l1.addStretch(1)
-
-                    self.layout.addSpacing(14)
-
+                    # ── 说明 ─────────────────────────────────────────────
+                    self.layout.addSpacing(16)
                     self.tokenTips = QWidget()
                     self.tokenTips.setStyleSheet(
                         "QWidget#tokenTips{"
@@ -315,128 +665,102 @@ class GithubSetting(QWidget):
                     )
                     self.tokenTips.setObjectName("tokenTips")
                     tips_l = QHBoxLayout(self.tokenTips)
-                    tips_l.setContentsMargins(6, 5, 6, 5)
-                    tips_l.setSpacing(6)
-
+                    tips_l.setContentsMargins(8, 6, 8, 6)
+                    tips_l.setSpacing(8)
                     self.tokenTipsIcon = QLabel()
                     self.tokenTipsIcon.setFixedSize(18, 18)
                     self.tokenTipsIcon.setScaledContents(True)
                     tips_l.addWidget(self.tokenTipsIcon, 0, Qt.AlignTop)
-
                     self.tokenTipsText = QLabel()
                     self.tokenTipsText.setProperty("wid", "text")
-                    self.tokenTipsText.setStyleSheet("font-size: 10px;")
+                    self.tokenTipsText.setStyleSheet("font-size: 11px;")
                     self.tokenTipsText.setWordWrap(True)
                     tips_l.addWidget(self.tokenTipsText, 1)
-
                     self.layout.addWidget(self.tokenTips, 0)
 
-                    self.layout.addSpacing(8)
+                    # ── 连接 ─────────────────────────────────────────────
+                    self.layout.addSpacing(20)
 
-                    self.tokenStack = QStackedWidget()
-                    self.tokenStack.setFixedHeight(32)
-                    self.layout.addWidget(self.tokenStack,0)
-
-                    self.loginW = QWidget()
-                    self.loginL = QHBoxLayout(self.loginW)
-                    self.loginL.setContentsMargins(0, 0, 0, 0)
-                    self.loginL.setSpacing(5)
-
-                    self.loginBtn = QPushButton()
-                    self.loginBtn.setProperty("wid","btn")
-                    self.loginBtn.setFixedSize(110,28)
-                    self.loginBtn.clicked.connect(self._login)
-                    self.loginL.addWidget(self.loginBtn,0)
-
-                    self.loginL.addStretch(1)
-                    self.tokenStack.addWidget(self.loginW)
-
-                    self.tokenDisplayW = QWidget()
-                    self.tokenDisplayL = QHBoxLayout(self.tokenDisplayW)
-                    self.tokenDisplayL.setContentsMargins(0, 0, 0, 0)
-                    self.tokenDisplayL.setSpacing(5)
-
-                    self.logoutBtn = QPushButton()
-                    self.logoutBtn.setProperty("wid","btn")
-                    self.logoutBtn.setFixedSize(110,28)
-                    self.logoutBtn.clicked.connect(self._logout)
-                    self.tokenDisplayL.addWidget(self.logoutBtn,0)
-                    self.tokenDisplayL.addStretch(1)
-
-                    self.tokenStack.addWidget(self.tokenDisplayW)
-
-                    self.expiresLabel = QLabel()
-                    self.expiresLabel.setProperty("wid","title")
-                    self.expiresLabel.setStyleSheet("font-size: 11px;")
-                    self.expiresLabel.setFixedHeight(18)
-                    self.layout.addWidget(self.expiresLabel,0)
-
-                    self.tokenMsg = QLabel()
-                    self.tokenMsg.setProperty("wid","title")
-                    self.tokenMsg.setStyleSheet("font-size: 10px;")
-                    self.tokenMsg.setFixedHeight(30)
-                    self.tokenMsg.setWordWrap(True)
-                    self.layout.addWidget(self.tokenMsg,0)
-
-                    self.tokenTestBtnW = QWidget()
-                    self.tokenTestBtnL = QHBoxLayout(self.tokenTestBtnW)
-                    self.tokenTestBtnL.setContentsMargins(0, 0, 0, 0)
-                    self.tokenTestBtnL.setSpacing(5)
+                    self.connectionCard = QWidget()
+                    self.connectionCard.setAttribute(Qt.WA_StyledBackground, True)
+                    self.connectionCard.setProperty("wid", "card")
+                    connection_l = QHBoxLayout(self.connectionCard)
+                    connection_l.setContentsMargins(14, 10, 14, 10)
+                    # connection_l.setHorizontalSpacing(10)
+                    # connection_l.setColumnMinimumWidth(0, 72)
+                    # connection_l.setColumnStretch(2, 1)
 
                     self.tokenLatencyBtn = QPushButton()
-                    self.tokenLatencyBtn.setProperty("wid","btn")
-                    self.tokenLatencyBtn.setFixedSize(90,26)
+                    self.tokenLatencyBtn.setProperty("wid", "btn")
+                    self.tokenLatencyBtn.setFixedSize(100, 30)
                     self.tokenLatencyBtn.clicked.connect(self._test_latency)
-                    self.tokenTestBtnL.addWidget(self.tokenLatencyBtn,0)
+                    connection_l.addWidget(self.tokenLatencyBtn)
 
-                    self.tokenTestBtnL.addStretch(1)
-                    self.layout.addWidget(self.tokenTestBtnW,0)
+                    connection_l.addStretch(1)
 
+                    self.latencyValue = LatencyBadge()
+                    connection_l.addWidget(self.latencyValue)
+                    self.layout.addWidget(self.connectionCard, 0)
+
+                    # ── API 配额 ─────────────────────────────────────────
+                    self.layout.addSpacing(20)
+                    self.rateTitle = QLabel()
+                    self.rateTitle.setProperty("wid", "text")
+                    self.rateTitle.setStyleSheet(
+                        "font-size: 13px; font-weight: bold;")
+                    self.rateTitle.setFixedSize(480, 20)
+                    self.layout.addWidget(self.rateTitle, 0)
                     self.layout.addSpacing(8)
 
-                    self.rateTitle = QLabel()
-                    self.rateTitle.setProperty("wid","text")
-                    self.rateTitle.setStyleSheet("font-size: 13px;font-weight:bold;")
-                    self.rateTitle.setFixedHeight(18)
-                    self.layout.addWidget(self.rateTitle,0)
-
-                    self.rateCoreW = QWidget()
-                    self.rateCoreL = QHBoxLayout(self.rateCoreW)
-                    self.rateCoreL.setContentsMargins(0, 0, 0, 0)
-                    self.rateCoreL.setSpacing(10)
+                    self.rateCard = QWidget()
+                    self.rateCard.setAttribute(Qt.WA_StyledBackground, True)
+                    self.rateCard.setProperty("wid", "card")
+                    rate_l = QGridLayout(self.rateCard)
+                    rate_l.setContentsMargins(14, 8, 14, 8)
+                    rate_l.setHorizontalSpacing(12)
+                    rate_l.setVerticalSpacing(6)
+                    rate_l.setColumnMinimumWidth(0, 72)
+                    rate_l.setColumnStretch(1, 1)
 
                     self.rateCoreLabel = QLabel()
-                    self.rateCoreLabel.setProperty("wid","text")
-                    self.rateCoreLabel.setStyleSheet("font-size: 11px;")
-                    self.rateCoreLabel.setFixedHeight(16)
-                    self.rateCoreL.addWidget(self.rateCoreLabel,0)
+                    self.rateCoreLabel.setProperty("wid", "text")
+                    self.rateCoreLabel.setStyleSheet("font-size: 13px;")
+                    self.rateCoreLabel.setFixedSize(72, 26)
+                    rate_l.addWidget(self.rateCoreLabel, 0, 0)
 
                     self.rateCoreValue = QLabel()
-                    self.rateCoreValue.setProperty("wid","title")
-                    self.rateCoreValue.setStyleSheet("font-size: 11px;")
-                    self.rateCoreValue.setFixedHeight(16)
-                    self.rateCoreL.addWidget(self.rateCoreValue,1)
+                    self.rateCoreValue.setProperty("wid", "title")
+                    self.rateCoreValue.setStyleSheet("font-size: 12px;")
+                    self.rateCoreValue.setFixedHeight(26)
+                    self.rateCoreValue.setMinimumWidth(0)
+                    self.rateCoreValue.setWordWrap(True)
+                    self.rateCoreValue.setSizePolicy(
+                        QSizePolicy.Ignored, QSizePolicy.Preferred)
+                    rate_l.addWidget(self.rateCoreValue, 0, 1)
 
-                    self.layout.addWidget(self.rateCoreW,0)
-
-                    self.rateSearchW = QWidget()
-                    self.rateSearchL = QHBoxLayout(self.rateSearchW)
-                    self.rateSearchL.setContentsMargins(0, 0, 0, 0)
-                    self.rateSearchL.setSpacing(10)
+                    rate_line = QWidget()
+                    rate_line.setFixedHeight(1)
+                    rate_line.setProperty("wid", "line")
+                    rate_line.setAttribute(Qt.WA_StyledBackground, True)
+                    rate_l.addWidget(rate_line, 1, 0, 1, 2)
 
                     self.rateSearchLabel = QLabel()
-                    self.rateSearchLabel.setProperty("wid","text")
-                    self.rateSearchLabel.setStyleSheet("font-size: 11px;")
-                    self.rateSearchLabel.setFixedHeight(16)
-                    self.rateSearchL.addWidget(self.rateSearchLabel,0)
+                    self.rateSearchLabel.setProperty("wid", "text")
+                    self.rateSearchLabel.setStyleSheet("font-size: 13px;")
+                    self.rateSearchLabel.setFixedSize(72, 26)
+                    rate_l.addWidget(self.rateSearchLabel, 2, 0)
 
                     self.rateSearchValue = QLabel()
-                    self.rateSearchValue.setProperty("wid","title")
-                    self.rateSearchValue.setStyleSheet("font-size: 11px;")
-                    self.rateSearchValue.setFixedHeight(16)
-                    self.rateSearchL.addWidget(self.rateSearchValue,1)
+                    self.rateSearchValue.setProperty("wid", "title")
+                    self.rateSearchValue.setStyleSheet("font-size: 12px;")
+                    self.rateSearchValue.setFixedHeight(26)
+                    self.rateSearchValue.setMinimumWidth(0)
+                    self.rateSearchValue.setWordWrap(True)
+                    self.rateSearchValue.setSizePolicy(
+                        QSizePolicy.Ignored, QSizePolicy.Preferred)
+                    rate_l.addWidget(self.rateSearchValue, 2, 1)
 
-                    self.layout.addWidget(self.rateSearchW,0)
+                    self.layout.addWidget(self.rateCard, 0)
 
                     self.layout.addStretch(1)
 
@@ -467,8 +791,7 @@ class GithubSetting(QWidget):
 
                     if name:
                         self.userName.setText(name)
-                        self.tokenStatus.setText(
-                            events.lang.get("core.github.settings.loggedInAs").replace("$1", name))
+                        self.tokenStatus.setText("")
                         if headurl:
                             self._load_avatar(headurl)
                         else:
@@ -563,42 +886,47 @@ class GithubSetting(QWidget):
                 def _update_token_section(self):
                     if events.githubAPI.hasToken():
                         self.tokenStack.setCurrentIndex(1)
-                        self.tokenMsg.setText("")
-                        when = fmt_expires(events.githubAPI.authExpiresAt())
-                        self.expiresLabel.setText(
-                            events.lang.get("core.github.settings.tokenExpires").replace("$1", when)
-                            if when else "")
                     else:
                         self.tokenStack.setCurrentIndex(0)
-                        self.tokenMsg.setText("")
-                        self.expiresLabel.setText("")
+
+                def _status(self, text="", detail="", level="info"):
+                    """界面只留短状态；详细原因进 tooltip 和 logger，不再摆成大段 label。"""
+                    if text and isValid(self.tokenStatus):
+                        self.tokenStatus.setText(text)
+                    if detail:
+                        if isValid(self.loginBtn):
+                            self.loginBtn.setToolTip(detail)
+                        logger = getattr(events, "logger", None)
+                        if logger is not None:
+                            getattr(logger, level, logger.info)(
+                                f"[github] {detail}")
+
+                def _latency_status(self, text, level="success", bars=None):
+                    if isValid(self.latencyValue):
+                        self.latencyValue.set_status(text, level, bars)
+                        self.latencyValue.setToolTip(text)
 
                 def _on_auth_changed(self):
-                    """授权包变了（续期成功 / 被清空）：只重画，不写提示行。
-
-                    续期发生在后台（可能是用户根本没打开面板的时候），这里
-                    不用弹任何东西 —— 但到期时间必须跟着变，否则面板还挂着
-                    上一块 access 的时间。
-                    """
-                    if not isValid(self.tokenMsg):
-                        return
                     self._refresh_ui()
 
                 def _on_auth_expired(self):
-                    """凭据被判死：切回未登录页 + 提示重新登录，按钮恢复可点。
-
-                    authExpired 会在任意一次请求里触发（不一定是面板里的操作），
-                    所以这里要把「正在等待授权」也一起复位 —— 否则按钮会一直
-                    停在禁用态，用户连重登都点不了。
-                    """
-                    if not isValid(self.tokenMsg):
+                    """凭据被判死：切回未登录页 + 提示重新登录，按钮恢复可点。"""
+                    if not isValid(self.tokenStatus):
                         return
                     self._authing = False
                     self.loginBtn.setEnabled(True)
+                    self.deviceFinished.emit()
                     self._refresh_ui()
-                    # 放在 _refresh_ui 之后：那一步会把提示行清空
-                    self.tokenMsg.setText(
-                        events.lang.get("core.github.settings.authExpired"))
+                    self._status(
+                        events.lang.get("core.github.settings.authExpired"),
+                        "access token expired", "warning")
+
+                def _on_device_code(self, code, url):
+                    """设备码流程：界面只提示等待，验证码交给二级浮层。"""
+                    if not isValid(self.tokenStatus):
+                        return
+                    self.deviceCode.emit(code, url)
+                    self._status("等待验证", f"device code {code}", "info")
 
                 def _update_rate_section(self):
                     rate = events.githubAPI.rate
@@ -611,8 +939,6 @@ class GithubSetting(QWidget):
                     search_reset = search.get("reset", [])
 
                     if core_rem is not None:
-                        self.coreBadge.setText(f"Core: {core_rem}")
-                        self.coreBadge.setVisible(True)
                         reset_str = ""
                         if len(core_reset) == 6:
                             reset_str = f"{core_reset[0]}-{core_reset[1]:02d}-{core_reset[2]:02d} {core_reset[3]:02d}:{core_reset[4]:02d}:{core_reset[5]:02d}"
@@ -621,12 +947,9 @@ class GithubSetting(QWidget):
                             f"{events.lang.get('core.github.settings.rateReset')}: {reset_str}"
                         )
                     else:
-                        self.coreBadge.setVisible(False)
                         self.rateCoreValue.setText("")
 
                     if search_rem is not None:
-                        self.searchBadge.setText(f"Search: {search_rem}")
-                        self.searchBadge.setVisible(True)
                         reset_str = ""
                         if len(search_reset) == 6:
                             reset_str = f"{search_reset[0]}-{search_reset[1]:02d}-{search_reset[2]:02d} {search_reset[3]:02d}:{search_reset[4]:02d}:{search_reset[5]:02d}"
@@ -635,7 +958,6 @@ class GithubSetting(QWidget):
                             f"{events.lang.get('core.github.settings.rateReset')}: {reset_str}"
                         )
                     else:
-                        self.searchBadge.setVisible(False)
                         self.rateSearchValue.setText("")
 
                 def _login(self):
@@ -648,9 +970,12 @@ class GithubSetting(QWidget):
                         return
                     self._authing = True
                     self.loginBtn.setEnabled(False)
-                    self.tokenMsg.setText(events.lang.get("core.github.settings.authWaiting"))
+                    self._status(
+                        events.lang.get("core.github.settings.authWaiting"),
+                        "authorization started", "info")
 
                     def _done(result):
+                        self.deviceFinished.emit()
                         # 面板可能在等待期间被关掉（控件已 deleteLater）：先确认它还活着
                         if not isValid(self.loginBtn):
                             return
@@ -660,9 +985,7 @@ class GithubSetting(QWidget):
                                               and len(result) == 3
                                               else (False, "授权流程返回了意外的结果", None))
                         if not ok:
-                            self.tokenMsg.setText(
-                                events.lang.get("core.github.settings.authFailed")
-                                .replace("$1", str(message)))
+                            self._status("登录失败", str(message), "warning")
                             return
                         self._check_after_login()
 
@@ -685,23 +1008,26 @@ class GithubSetting(QWidget):
                             clear_token_data()
                             events.saveSettings()
 
-                        if not isValid(self.tokenMsg):
+                        if not isValid(self.tokenStatus):
                             return
                         self._refresh_ui()
                         if ok:
                             self._fetch_user()
-                            # 放在 _refresh_ui 之后：那一步会把提示行清空
-                            self.tokenMsg.setText(events.lang.get("core.github.settings.authSuccess"))
+                            self._status(events.lang.get("core.github.settings.authSuccess"),
+                                         "", "info")
                         elif error_type == "network":
                             # 网络不通不代表凭据有问题 —— 保留登录状态
-                            self.tokenMsg.setText(
-                                f"{events.lang.get('core.github.settings.latencyConnError')}: {data}")
+                            self._status(
+                                events.lang.get("core.github.settings.latencyConnError"),
+                                str(data), "warning")
                         elif error_type == "auth":
-                            self.tokenMsg.setText(
-                                events.lang.get("core.github.settings.authExpired"))
+                            self._status(
+                                events.lang.get("core.github.settings.authExpired"),
+                                str(data), "warning")
                         else:
-                            self.tokenMsg.setText(
-                                f"{events.lang.get('core.github.settings.tokenStatus.invalid')}: {data}")
+                            self._status(
+                                events.lang.get("core.github.settings.tokenStatus.invalid"),
+                                str(data), "warning")
 
                     QThTimer.task(
                         0,
@@ -720,23 +1046,29 @@ class GithubSetting(QWidget):
                 def _test_latency(self):
                     # 延迟测试跟登录无关：没登录也能测到 GitHub 的网络延迟
                     self.tokenLatencyBtn.setEnabled(False)
-                    self.tokenMsg.setText(events.lang.get("core.github.settings.latencyChecking"))
+                    self._latency_status("-ms", "checking")
                     def _done(latency):
                         self.tokenLatencyBtn.setEnabled(True)
                         if latency > 0:
-                            self.tokenMsg.setText(
-                                events.lang.get("core.github.settings.latencyResult").replace("$1", str(latency))
-                            )
+                            if latency < 100:
+                                level, bars = "success", 4
+                            elif latency < 200:
+                                level, bars = "warning", 3
+                            elif latency < 300:
+                                level, bars = "warning", 2
+                            else:
+                                level, bars = "danger", 1
+                            shown = min(int(latency), 999)
+                            text = "999+ms" if latency > 999 else f"{shown}ms"
+                            self._latency_status(text, level, bars)
                         elif latency == -2:
-                            self.tokenMsg.setText(events.lang.get("core.github.settings.latencyTimeout"))
+                            self._latency_status("Timeout", "danger", 1)
                         elif latency == -3:
-                            self.tokenMsg.setText(events.lang.get("core.github.settings.latencyConnError"))
+                            self._latency_status("error", "danger", 1)
                         elif latency == -4:
-                            self.tokenMsg.setText("SSL 连接错误")
+                            self._latency_status("SSL error", "danger", 1)
                         else:
-                            self.tokenMsg.setText(
-                                events.lang.get("core.github.settings.latencyError").replace("$1", str(latency))
-                            )
+                            self._latency_status("error", "danger", 1)
                     QThTimer.task(
                         0,
                         lambda e: events.githubAPI.checkConnection(),
@@ -757,11 +1089,12 @@ class GithubSetting(QWidget):
                         else:
                             # 获取用户信息失败，但不影响 token 有效性
                             events.settings["github"]["user"] = {"name": None, "headurl": None}
-                        if not isValid(self.tokenMsg):
+                        if not isValid(self.tokenStatus):
                             return
                         self._refresh_ui()
                         if ok:
-                            self.tokenMsg.setText(events.lang.get("core.github.settings.authSuccess"))
+                            self._status(events.lang.get("core.github.settings.authSuccess"),
+                                         "", "info")
                     QThTimer.task(
                         0,
                         lambda e: events.githubAPI.getUser(),

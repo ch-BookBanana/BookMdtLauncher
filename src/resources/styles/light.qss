@@ -19,8 +19,15 @@ scrim:      #78000000
 QWidget {
     background: rgb(245, 245, 245);
 }
+QWidget[wid="panel"] {
+    background: rgb(229, 228, 228);
+}
 QWidget[wid="panel-alt"] {
     background: rgb(229, 228, 228);
+}
+QWidget[wid="card"] {
+    background: rgb(245, 245, 245);
+    border-radius: 8px;
 }
 /* 纯布局容器：不画自己的底，露出宿主面板（深色主题同一处理） */
 QWidget[wid="plain"] {
