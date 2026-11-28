@@ -6,6 +6,8 @@
 #
 # 这里对所有文本文件统一声明为 LF，并让 git 在检出时也写 LF（不加 eol=crlf）：
 # 目标是仓库内与工作区一致，任何平台 clone 下来都得到同样的字节。
+# 例外：Windows 批处理（.cmd/.bat）必须用 CRLF，cmd 对 LF 的续行/注释解析
+# 不可靠，会把 REM 注释和 ^ 续行拆成独立命令。
 #
 # 二进制资源（png / jar / zip 等）不能做换行符转换，交给 git 自动识别；
 # 显式列出常见的几类，避免被 auto 误判成文本。
@@ -17,7 +19,8 @@
 *.json   text eol=lf
 *.md     text eol=lf
 *.qss    text eol=lf
-*.cmd    text eol=lf
+*.cmd    text eol=crlf
+*.bat    text eol=crlf
 *.toml   text eol=lf
 *.txt    text eol=lf
 .gitattributes text eol=lf
