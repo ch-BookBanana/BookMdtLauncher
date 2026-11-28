@@ -57,8 +57,11 @@ class mdtLauncher(QProcess):
         self._java_cancelled = False           # 当前 Java 下载是否被用户取消（决定显示"已取消"还是"失败"）
         self._java_rescan_done = False         # 本次启动是否已用掉"没 Java 就先重扫一遍"的补救机会
         self._locker = mdtLocker()             # 实例锁：运行期间禁止实例与本体改名/删除（数据目录不限）
+        self._reload_mods_requested = False    # 游戏输出 "Exiting to reload mods." 后要求重启
+        self._mods_restart_attempts = 0        # 连续自动重启次数，防止坏模组无限重启
 
-    def _launch(self, mdt_name, java_path=None, args=None, data_path=None):
+    def _launch(self, mdt_name, java_path=None, args=None, data_path=None,
+                _mods_restart=False):
         """
         校验参数并启动 Mindustry 服务端（异步）。
         返回 True 表示启动指令已发出，False 表示启动前校验失败。
@@ -74,7 +77,10 @@ class mdtLauncher(QProcess):
             return False
 
         self._finished_emitted = False
-        self.game_launched.emit()
+        self._reload_mods_requested = False
+        self._silent_restart = bool(_mods_restart)
+        if not self._silent_restart:
+            self.game_launched.emit()
         self.going = 1
         self.log.emit({"type": "info", "text": "Launch preparation started for: " + mdt_name})
 
@@ -108,7 +114,10 @@ class mdtLauncher(QProcess):
                 return False
         self.data["mdtDataRoot"] = data_root
         self.data["mdtData"] = os.path.join(data_root, mdtManager.DATA_DIR_NAME)
-        self._prepare_data_dir()
+        try:
+            os.makedirs(self.data["mdtData"], exist_ok=True)
+        except Exception as e:
+            self.log.emit({"type": "error", "text": "Prepare data directory failed: " + str(e)})
 
         java_from_config, problem = self._resolve_java(mdt_name, java_path)
         if problem:
@@ -158,10 +167,14 @@ class mdtLauncher(QProcess):
                 ("finished", "finished", "_on_finished"),
                 ("error", "errorOccurred", "_on_error"))
 
-    def run(self, mdt_name, java_path=None, args=None, data_path=None):
+    def run(self, mdt_name, java_path=None, args=None, data_path=None,
+            _mods_restart=False):
         """对外接口：启动服务端（异步），不阻塞调用线程。"""
+        if not _mods_restart:
+            self._mods_restart_attempts = 0
         self._java_rescan_done = False
-        self._launch(mdt_name, java_path, args, data_path)
+        self._launch(mdt_name, java_path, args, data_path,
+                     _mods_restart=_mods_restart)
 
     def kill_game(self, blocking=False):
         """杀掉由本启动器拉起的游戏进程。
@@ -197,28 +210,7 @@ class mdtLauncher(QProcess):
             _log.warning("kill game process failed: %r" % (e,))
             return False
 
-    # ================== 数据目录 ==================
-    def _prepare_data_dir(self):
-        """准备游戏数据目录（<数据根>/Mindustry）：不存在则创建。
-
-        不做旧布局（数据直接位于数据根下）的自动迁移：数据目录布局切换由使用者手动完成。
-        """
-        target = self.data["mdtData"]
-        try:
-            os.makedirs(target, exist_ok=True)
-        except Exception as e:
-            self.log.emit({"type": "error", "text": "Prepare data directory failed: " + str(e)})
-
     # ================== Java 缺失的补救 ==================
-    @staticmethod
-    def _java_problem(java_path):
-        """检查具体 Java 路径：可用返回 None，否则返回日志用的错误文本 key。"""
-        if not os.path.exists(java_path):
-            return "javaNotFound"
-        if not javaManager.isJava(java_path):
-            return "javaInvalid"
-        return None
-
     def _resolve_java(self, mdt_name, java_path=None):
         """解析本次启动要用的 Java，返回 (路径, 错误 key)：错误 key 非空即不可用。
 
@@ -230,7 +222,11 @@ class mdtLauncher(QProcess):
             # 显式传入 java_path 的情况
             java_path = javaManager.resolve(java_path)
             self.log.emit({"type": "info", "text": "Using explicit Java path: " + java_path})
-            return java_path, self._java_problem(java_path)
+            if not os.path.exists(java_path):
+                return java_path, "javaNotFound"
+            if not javaManager.isJava(java_path):
+                return java_path, "javaInvalid"
+            return java_path, None
         # 从 mdtManager 获取 BML 配置（含 javaPath 解析与回退）
         self.log.emit({"type": "info", "text": "Reading BML config via mdtManager for: " + mdt_name})
         try:
@@ -243,7 +239,11 @@ class mdtLauncher(QProcess):
         except Exception:
             return None, "javaConfigInvalid"
         java_from_config = javaManager.resolve(java_from_config)
-        return java_from_config, self._java_problem(java_from_config)
+        if not os.path.exists(java_from_config):
+            return java_from_config, "javaNotFound"
+        if not javaManager.isJava(java_from_config):
+            return java_from_config, "javaInvalid"
+        return java_from_config, None
 
     def _java_unavailable(self, problem, mdt_name=None):
         """没有可用 Java 时的统一善后：先重扫一遍候选表，再决定要不要下载。
@@ -304,15 +304,12 @@ class mdtLauncher(QProcess):
         flow.progress.connect(self.java_progress)
         flow.extract_progress.connect(self.java_extract_progress)
         flow.finished.connect(self._on_java_download_finished)
-        flow.cancelled.connect(self._on_java_flow_cancelled)
+        flow.cancelled.connect(
+            lambda: (setattr(self, "_java_cancelled", True),
+                     _log.info(_tr("core.log.info.javaAutoDlCancelled"))))
         flow.paused_changed.connect(self.java_paused)
         flow.error.connect(lambda msg: self.log.emit({"type": "error", "text": _tr("core.log.error.javaDlErrorPrefix", str(msg))}))
         flow.start()
-
-    def _on_java_flow_cancelled(self):
-        """Java 下载被用户取消（下载列表页/退出时）：记录标记，结束时显示"已取消"。"""
-        _log.info(_tr("core.log.info.javaAutoDlCancelled"))
-        self._java_cancelled = True
 
     def _on_java_download_finished(self, ok):
         """Java 自动下载流程结束。
@@ -347,44 +344,65 @@ class mdtLauncher(QProcess):
         self.java_done.emit(ok)
         javaManager.scan()
         # 等待一秒让"Java部署完成"显示后再重新启动游戏
-        QTimer.singleShot(1000, self._restart_after_java)
-
-    def _restart_after_java(self):
-        """Java 下载完成后：刷新 Java 设置并重新启动游戏。"""
-        _log.info(_tr("core.log.info.javaAutoDlRestart"))
-        try:
-            javas = javaManager.getJavas(force=True)
-            if javas:
-                self.settings["javaPaths"] = javas
-                # 与实例解析共用一套挑选口径（优先 17，其次最高版本）
-                chosen = mdtManager.pickJava(javas)
-                if chosen:
-                    self.settings["javaPath"] = chosen
-        except Exception:
-            pass
-        mdt_name = self.data.get("mdtName") or self.settings.get("defaultGame")
-        if mdt_name:
-            self.run(mdt_name)
+        QTimer.singleShot(1000, self._resume_after_java)
 
     # ================== 异步事件槽 ==================
     def _on_started(self):
         self.going = 2
         self._java_download_attempts = 0   # 游戏成功启动：本次尝试结束，下次启动重新允许自动下载
-        self.game_started.emit()
+        if not getattr(self, "_silent_restart", False):
+            self.game_started.emit()
+        self._silent_restart = False
 
     def _on_finished(self, exitCode):
+        self.going = 0
+        self._java_download_attempts = 0   # 游戏进程结束：生命周期结束，下次启动重新允许自动下载
+        if self._restart(exitCode):
+            return
+
         text = "process exit with %d" % exitCode
         if exitCode != 0:
             text += " (0x%08X)" % (exitCode & 0xFFFFFFFF)
         self.log.emit({"type": "info" if exitCode == 0 else "error", "text": text})
-        self.going = 0
-        self._java_download_attempts = 0   # 游戏进程结束：生命周期结束，下次启动重新允许自动下载
         self._emit_finished(exitCode)
         # 游戏进程真正结束：单独发出 game_finished（区别于生命周期结束）
         try:
             self.game_finished.emit(exitCode)
         except Exception:
             pass
+
+    def _restart(self, exit_code=0):
+        """进程结束后立即重启游戏；返回 True 表示已接管。"""
+        name = self.data.get("mdtName") or self.settings.get("defaultGame")
+        if not self._reload_mods_requested:
+            return False
+        self._reload_mods_requested = False
+        if exit_code != 0 or not name or self._mods_restart_attempts >= 2:
+            return False
+        self._mods_restart_attempts += 1
+        self.log.emit({"type": "info", "text": "Restarting to apply mods..."})
+        try:
+            self._locker.unlock()
+        except Exception:
+            pass
+        self.run(name, _mods_restart=True)
+        return True
+
+    def _resume_after_java(self):
+        """Java 部署完成后重新走一遍启动流程，而不是立即重启进程。"""
+        _log.info(_tr("core.log.info.javaAutoDlRestart"))
+        try:
+            javas = javaManager.getJavas(force=True)
+            if javas:
+                self.settings["javaPaths"] = javas
+                chosen = mdtManager.pickJava(javas)
+                if chosen:
+                    self.settings["javaPath"] = chosen
+        except Exception:
+            pass
+        name = self.data.get("mdtName") or self.settings.get("defaultGame")
+        if name:
+            self.run(name)
 
     def _on_error(self, error):
         err_map = {
@@ -461,6 +479,8 @@ class mdtLauncher(QProcess):
         while self.canReadLine():
             line = self._decode(self.readLine().data()).strip()
             if line:
+                if "Exiting to reload mods." in line:
+                    self._reload_mods_requested = True
                 self.game_log.emit({"type": "info", "text": line})
 
     def read_stderr(self):

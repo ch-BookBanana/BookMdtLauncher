@@ -39,6 +39,7 @@ from PySide6.QtCore import QObject, QThread, Qt, Signal
 
 from .path_utils import getPath
 from .QDownloader import QDownloader
+from .events import events
 
 _log = logging.getLogger("Main.JavaDownload")
 
@@ -69,6 +70,22 @@ def _fmt_speed(speed):
     if speed >= 1024 * 1024:
         return "%.2f MB/s" % (speed / (1024.0 * 1024.0))
     return "%.0f KB/s" % (speed / 1024.0)
+
+
+def _ui_log(level, key, *args):
+    """写文件日志，同时把同一条消息发到启动器 [L] 通道。"""
+    text = _tr(key, *args)
+    getattr(_log, "warning" if level == "warning" else
+            "error" if level == "error" else "info")(text)
+    try:
+        events.launcher.log.emit({
+            "type": level,
+            "text": text,
+            "logged": True,
+        })
+    except Exception:
+        pass
+    return text
 
 
 # ---------------- 路径与默认版本 ----------------
@@ -145,7 +162,7 @@ def clear_info():
     try:
         if os.path.isfile(JAVA_INFO_PATH):
             os.remove(JAVA_INFO_PATH)
-            _log.info(_tr("core.log.info.javaRecordCleared"))
+            _ui_log("info", "core.log.info.javaRecordCleared")
     except OSError:
         pass
 
@@ -272,11 +289,12 @@ class JavaDownloadFlow(QObject):
         self._info = {}
         self._last_status = None   # 已发射的状态（没变不重发）
         self._last_pct = -1        # 已发射的进度百分比（取整后没变不重发）
+        self._last_done = 0        # 已发射的字节数，进度只允许前进
 
     # ---------- 公开接口 ----------
     def start(self):
         """开始 Java 下载/解压流程（非阻塞，结果通过信号返回）。"""
-        _log.info(_tr("core.log.info.javaFlowStart", self.resume, self.dest))
+        _ui_log("info", "core.log.info.javaFlowStart", self.resume, self.dest)
         if self.resume:
             info = load_info() or {}
             status = info.get("status")
@@ -305,7 +323,7 @@ class JavaDownloadFlow(QObject):
 
     def cancel(self):
         """取消流程：停止 QDownloader 与解压线程，并清掉下载记录（放弃续传）。"""
-        _log.info(_tr("core.log.info.javaCancel"))
+        _ui_log("info", "core.log.info.javaCancel")
         self._is_cancelled = True
         self.shutdown(persist=True)   # 用户主动取消：作废，不再续传
         clear_info()
@@ -325,7 +343,7 @@ class JavaDownloadFlow(QObject):
         等待都取短值：这是收尾/退出路径，用户已经点了关闭，卡住界面比留下一个
         僵尸线程难受得多 —— 退不掉的线程本来就有进程退出兜底。
         """
-        _log.info(_tr("core.log.info.javaShutdown"))
+        _ui_log("info", "core.log.info.javaShutdown")
         # 1. 下载线程
         dl = self._downloader
         self._downloader = None
@@ -356,7 +374,8 @@ class JavaDownloadFlow(QObject):
         if status != self._last_status:
             self._last_status = status
             self._last_pct = -1   # 换阶段后第一个进度帧必发
-            _log.info(_tr("core.log.info.javaStatus", status))
+            self._last_done = 0
+            _ui_log("info", "core.log.info.javaStatus", status)
             self.status_changed.emit(status)
 
     def _emit_progress(self, done, total):
@@ -366,12 +385,14 @@ class JavaDownloadFlow(QObject):
         否则暂停瞬间的在途数据会让百分比跳动，把"Java暂停下载 n%"
         覆盖回"正在下载Java n%"（进度不再变化时就会卡在错误提示上）。
         """
+        done = max(done, self._last_done)
+        self._last_done = done
         pct = int(done * 100 / total) if total else 0
         if pct == self._last_pct:
             return
         self._last_pct = pct
         if self._is_paused:
-            _log.info(_tr("core.log.info.javaProgressSuppressed", pct))
+            _ui_log("info", "core.log.info.javaProgressSuppressed", pct)
             return
         self.progress.emit(done, total)
 
@@ -421,7 +442,7 @@ class JavaDownloadFlow(QObject):
         dl.start()
 
     def _on_source_selected(self, url):
-        _log.info(_tr("core.log.info.javaSourceSelected", url))
+        _ui_log("info", "core.log.info.javaSourceSelected", url)
         self._info["url"] = url
         self._info["updated_at"] = int(time.time())
         save_info(self._info)
@@ -433,15 +454,15 @@ class JavaDownloadFlow(QObject):
         而不是像以前那样被静默跳过。
         """
         if speed < 0:
-            _log.warning(_tr("core.log.warning.javaSourceProbeFailed", url))
+            _ui_log("warning", "core.log.warning.javaSourceProbeFailed", url)
         else:
-            _log.info(_tr("core.log.info.javaSourceProbed", url, _fmt_speed(speed)))
+            _ui_log("info", "core.log.info.javaSourceProbed", url, _fmt_speed(speed))
 
     def _on_download_paused_changed(self, paused):
         """下载暂停/恢复：记录暂停状态并转发给 UI（带当前百分比）。"""
         self._is_paused = bool(paused)
         pct = self._last_pct if self._last_pct >= 0 else 0
-        _log.info(_tr("core.log.info.javaDlPaused" if paused else "core.log.info.javaDlResumed", pct))
+        _ui_log("info", "core.log.info.javaDlPaused" if paused else "core.log.info.javaDlResumed", pct)
         self.paused_changed.emit(paused, pct)
 
     def _on_download_cancelled(self):
@@ -451,7 +472,7 @@ class JavaDownloadFlow(QObject):
         发 cancelled 信号让 UI 显示"已取消"，不误报"下载失败"。
         """
         self._is_cancelled = True
-        _log.info(_tr("core.log.info.javaDlCancelled"))
+        _ui_log("info", "core.log.info.javaDlCancelled")
         dl = self._downloader
         self._downloader = None
         if dl is not None:
@@ -468,7 +489,7 @@ class JavaDownloadFlow(QObject):
         self.finished.emit(False)
 
     def _on_download_finished(self, ok):
-        _log.info(_tr("core.log.info.javaDlFinished", ok, self._is_cancelled))
+        _ui_log("info", "core.log.info.javaDlFinished", ok, self._is_cancelled)
         dl = self._downloader
         self._downloader = None
         if dl is not None:
@@ -491,7 +512,7 @@ class JavaDownloadFlow(QObject):
             self.finished.emit(False)
             return
         self._is_cancelled = False
-        _log.info(_tr("core.log.info.javaExtractStart", self.dest))
+        _ui_log("info", "core.log.info.javaExtractStart", self.dest)
         if not os.path.isfile(self.dest):
             self.error.emit(_tr("core.log.error.javaExtractMissing", self.dest))
             self._info["status"] = "error"
@@ -526,7 +547,7 @@ class JavaDownloadFlow(QObject):
                 thread.wait(5000)
             except Exception:
                 pass
-        _log.info(_tr("core.log.info.javaExtractFinished", ok, self._is_cancelled))
+        _ui_log("info", "core.log.info.javaExtractFinished", ok, self._is_cancelled)
         if not ok or self._is_cancelled:
             if not self._is_cancelled:
                 self._info["status"] = "error"

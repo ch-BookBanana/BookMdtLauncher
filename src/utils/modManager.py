@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """实例模组发现与启用状态管理。
 
-模组元数据来自 mods/ 下 jar/zip/文件夹里的 mod.hjson；
+只支持 .zip / .jar；模组元数据来自压缩包内的 mod.hjson；
 启用状态来自游戏 settings.bin 的 mod-<name>-enabled（缺省视为启用）。
 """
 
@@ -35,9 +35,18 @@ def mods_dir(game):
     return _mods_dir(game)
 
 
+MOD_SUFFIXES = (".zip", ".jar")
+
+
+def _is_mod_file(path):
+    return os.path.isfile(path) and path.lower().endswith(MOD_SUFFIXES)
+
+
 def install_mod(game, source, overwrite=False):
-    """把本地 jar/zip 复制进 mods/；目标已存在时需显式 overwrite。"""
+    """把本地 jar/zip 复制进 mods/；其他扩展名直接拒绝。"""
     name = os.path.basename(source)
+    if not name.lower().endswith(MOD_SUFFIXES):
+        return False
     folder = _mods_dir(game)
     os.makedirs(folder, exist_ok=True)
     dest = os.path.join(folder, name)
@@ -48,17 +57,8 @@ def install_mod(game, source, overwrite=False):
 
 
 def _read_meta(path):
-    """从 jar/zip 或文件夹读取 mod.hjson；返回 (meta, icon_bytes)。"""
-    if os.path.isdir(path):
-        meta_path = os.path.join(path, "mod.hjson")
-        if not os.path.isfile(meta_path):
-            return None, None
-        with open(meta_path, "r", encoding="utf-8-sig") as f:
-            meta = hjson.load(f)
-        icon_path = os.path.join(path, "icon.png")
-        icon = open(icon_path, "rb").read() if os.path.isfile(icon_path) else None
-        return meta, icon
-    if not zipfile.is_zipfile(path):
+    """从 jar/zip 读取 mod.hjson；返回 (meta, icon_bytes)。"""
+    if not _is_mod_file(path) or not zipfile.is_zipfile(path):
         return None, None
     with zipfile.ZipFile(path) as z:
         try:
@@ -73,7 +73,7 @@ def _read_meta(path):
 
 
 def list_mods(game):
-    """返回该实例的 ModInfo 列表；读不出元数据的文件会被跳过。"""
+    """返回该实例的 ModInfo 列表；非 zip/jar 或读不出元数据的文件跳过。"""
     folder = _mods_dir(game)
     if not os.path.isdir(folder):
         return []
@@ -81,6 +81,8 @@ def list_mods(game):
     mods = []
     for entry in sorted(os.listdir(folder)):
         path = os.path.join(folder, entry)
+        if not _is_mod_file(path):
+            continue
         try:
             meta, icon = _read_meta(path)
         except (OSError, ValueError, zipfile.BadZipFile) as exc:

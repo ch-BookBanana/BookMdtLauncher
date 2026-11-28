@@ -140,7 +140,28 @@ class GithubAPI(QObject):
             lt = time.localtime(reset_ts)
             entry["reset"] = [lt.tm_year, lt.tm_mon, lt.tm_mday,
                               lt.tm_hour, lt.tm_min, lt.tm_sec]
+        self._persist_rate_meta()
         self.refreshed.emit()
+
+    def _persist_rate_meta(self):
+        """把配额余量与 reset 时间戳落到 settings，供下次启动/诊断使用。"""
+        if self._settings is None:
+            return
+        try:
+            gh = self._settings.get("github")
+            if gh is None:
+                return
+            now = int(time.time())
+            for name in ("core", "search"):
+                entry = self.rate.get(name, {})
+                gh["rate"][name] = {
+                    "remaining": entry.get("remaining"),
+                    "reset": entry.get("reset", []),
+                    "reset_ts": entry.get("reset_ts", 0),
+                    "updated_at": now,
+                }
+        except Exception:
+            pass
 
     def _schedule_reset(self):
         """为每个计数器安排独立的 reset 定时器"""
@@ -209,6 +230,16 @@ class GithubAPI(QObject):
     def bindSettings(self, settings):
         """挂上 settings：刷新出来的新授权包要写回磁盘（见 _refresh_now）。"""
         self._settings = settings
+        gh = settings.get("github") if settings is not None else None
+        blob = self._get_auth() or {}
+        if gh is not None and blob:
+            # 旧版本只存了加密 blob：把时间戳补到明文元数据里，便于诊断/展示
+            gh["auth_refreshed_at"] = (gh.get("auth_refreshed_at")
+                                       or blob.get("refreshed_at"))
+            gh["auth_expires_at"] = (gh.get("auth_expires_at")
+                                     or blob.get("expires_at"))
+            gh["auth_refresh_expires_at"] = (gh.get("auth_refresh_expires_at")
+                                              or blob.get("refresh_expires_at"))
 
     def getMaskedToken(self):
         """返回脱敏的 access token（面板上显示成 gho_1*******abcd 那种）。"""
@@ -640,6 +671,10 @@ def store_auth(settings, blob):
         return
     gh["auth_enc"] = obf_enc
     gh["auth_key"] = obf_key
+    # 明文时间戳只用于诊断/展示；真正可信的仍是被加密的整块授权包
+    gh["auth_refreshed_at"] = blob.get("refreshed_at") or int(time.time())
+    gh["auth_expires_at"] = blob.get("expires_at")
+    gh["auth_refresh_expires_at"] = blob.get("refresh_expires_at")
 
 
 def read_auth(settings):
@@ -675,3 +710,6 @@ def clear_auth(settings):
     gh["auth_key"] = None
     gh["token_enc"] = None
     gh["token_key"] = None
+    gh["auth_refreshed_at"] = None
+    gh["auth_expires_at"] = None
+    gh["auth_refresh_expires_at"] = None

@@ -57,10 +57,14 @@ class Mods(QWidget):
         self._drag_pos = None
         self._search_active = False
         self._tab_enabled = None
+        self._mod_signature_cache = {}
         self.init_wid()
         self._drag_timer = QTimer(self)
         self._drag_timer.setInterval(30)
         self._drag_timer.timeout.connect(self._drag_tick)
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(3000)
+        self._poll_timer.timeout.connect(self._poll_mods)
 
     def init_wid(self):
         self.layout = QVBoxLayout(self)
@@ -586,10 +590,11 @@ class Mods(QWidget):
         self._tab_enabled = (None, True, False)[index] if index in (0, 1, 2) else None
         self._refresh_list()
 
-    def _refresh_list(self):
+    def _refresh_list(self, reset_scroll=True):
         self._update_tab_counts()
         self.set_items([self._mod_data(m) for m in self._visible_mods()])
-        self.scroll.bar().setValue(0)
+        if reset_scroll:
+            self.scroll.bar().setValue(0)
         self._update_select_bar()
         if self._search_active:
             self.tabbar.hide()
@@ -599,6 +604,41 @@ class Mods(QWidget):
         else:
             self.tabbar.hide()
             self.stack.setCurrentWidget(self.empty_page)
+
+    def _poll_mods(self):
+        """定时刷新模组文件与启用状态。"""
+        if self._drag_active:
+            return
+        if self._mod_signature() != self._mod_signature_cache:
+            self.reload_mods()
+            return
+        if not self._mods:
+            return
+        settings = mdtManager.getSettings(self.game)
+        changed = False
+        for mod in self._mods:
+            enabled = bool(settings.get(f"mod-{mod.name}-enabled", True))
+            failed = bool(settings.get(f"mod-{mod.name}-failed", False))
+            if mod.enabled != enabled or mod.failed != failed:
+                mod.enabled = enabled
+                mod.failed = failed
+                changed = True
+        if not changed:
+            return
+        if self._search_active:
+            self._fill_search()
+        else:
+            self._refresh_list(reset_scroll=False)
+
+    def _mod_signature(self):
+        try:
+            return {
+                name: (st.st_mtime_ns, st.st_size)
+                for name in os.listdir(mods_dir(self.game))
+                for st in (os.stat(os.path.join(mods_dir(self.game), name)),)
+            }
+        except OSError:
+            return {}
 
     def _refresh_item_state(self, mod_id):
         mod = next((m for m in self._mods if m.name == mod_id), None)
@@ -616,6 +656,7 @@ class Mods(QWidget):
 
     def reload_mods(self):
         self._mods = list_mods(self.game)
+        self._mod_signature_cache = self._mod_signature()
         valid = {m.name for m in self._mods}
         self._selected &= valid
         self._refresh_list()
@@ -700,6 +741,11 @@ class Mods(QWidget):
         self.reload_mods()
         self.search.setFocus()
         self.search.selectAll()
+        self._poll_timer.start()
+
+    def hideEvent(self, event):
+        self._poll_timer.stop()
+        super().hideEvent(event)
 
     def eventFilter(self, obj, event):
         if self._drag_active:

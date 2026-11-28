@@ -611,7 +611,7 @@ class QDownloader(QObject):
     def get_progress(self):
         """获取总进度（已下载字节量, 总字节）。"""
         with self._block_bytes_lock:
-            done = sum(self._block_bytes) if self._block_bytes else len(self.completed_blocks) * self.block_size
+            done = sum(self._block_bytes)
         return min(done, self.total_size), self.total_size
 
     # ---------- 字节进度与任务信息 ----------
@@ -1006,9 +1006,10 @@ class QDownloader(QObject):
         if self._save_counter >= 10:
             self._save_counter = 0
             self._save_state()
-        # 总体进度：每完成一个块就发射一次，保证 UI 平滑
-        done = len(self.completed_blocks) * self.block_size
-        self.progress.emit(min(done, self.total_size), self.total_size)
+        # 总体进度：每完成一个块就发射一次，保证 UI 平滑。
+        # 必须走 _emit_progress 汇总各块已下载字节；用 completed_blocks *
+        # block_size 会忽略未完成块的进度，和主循环的汇总值来回打架。
+        self._emit_progress()
 
     def _download_block(self, session, block_idx, max_retries=5):
         """下载单个块，带指数退避重试"""
@@ -1210,7 +1211,6 @@ class QDownloader(QObject):
                 djson = djson or {}
                 total = state.get('total_size', 0)
                 blocks = state.get('completed_blocks', [])
-                block_size = state.get('block_size', 1)
                 # 目标文件已经在、大小也对得上：这是合并完没清干净的残局，不是
                 # 待续传任务。列出来只会让用户看到一条永远「待续传」的假任务。
                 dest = state.get('dest_path', '')
@@ -1220,11 +1220,18 @@ class QDownloader(QObject):
                             continue
                     except OSError:
                         pass
-                # 优先取 download.json 的实时字节进度，否则按完成块数估算
+                # 优先取 download.json 的实时字节进度；没有就从各 block_*.tmp
+                # 的实际大小汇总（包含所有未完成块，不能只用完成块数估算）。
                 done = djson.get('done_bytes') or 0
                 urls = djson.get('urls') or state.get('urls') or None
-                if not done and 'done_bytes' not in djson:
-                    done = len(blocks) * block_size
+                file_done = 0
+                try:
+                    for name in os.listdir(task_dir):
+                        if name.startswith("block_") and name.endswith(".tmp"):
+                            file_done += os.path.getsize(os.path.join(task_dir, name))
+                except OSError:
+                    pass
+                done = max(done, file_done)
                 percent = (done / total * 100) if total > 0 else 0.0
 
                 pending[task_id] = {

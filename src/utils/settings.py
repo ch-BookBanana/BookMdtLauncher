@@ -86,14 +86,19 @@ DEFAULT_SCHEMA = {
         "auth_key": None,
         "token_enc": None,
         "token_key": None,
+        "auth_refreshed_at": None,
+        "auth_expires_at": None,
+        "auth_refresh_expires_at": None,
         "useful": None,
         "user": {
             "name": None,
             "headurl": None
         },
         "rate": {
-            "core":   {"remaining": None, "reset": []},
-            "search": {"remaining": None, "reset": []}
+            "core":   {"remaining": None, "reset": [], "reset_ts": 0,
+                       "updated_at": None},
+            "search": {"remaining": None, "reset": [], "reset_ts": 0,
+                       "updated_at": None}
         }
     },
     "javaPaths": [],

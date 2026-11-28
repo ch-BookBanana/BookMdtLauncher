@@ -33,6 +33,7 @@ BML/githubApp.json 或回调地址。
 """
 
 import os
+import time
 
 from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
@@ -60,13 +61,18 @@ def sync_rate_from_api():
     """
     rate = events.githubAPI.rate
     s = events.settings["github"]
+    now = int(time.time())
     s["rate"]["core"] = {
         "remaining": rate["core"]["remaining"],
-        "reset": rate["core"]["reset"]
+        "reset": rate["core"]["reset"],
+        "reset_ts": rate["core"].get("reset_ts", 0),
+        "updated_at": now,
     }
     s["rate"]["search"] = {
         "remaining": rate["search"]["remaining"],
-        "reset": rate["search"]["reset"]
+        "reset": rate["search"]["reset"],
+        "reset_ts": rate["search"].get("reset_ts", 0),
+        "updated_at": now,
     }
 
 

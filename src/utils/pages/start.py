@@ -169,10 +169,11 @@ class Start(Page):
     def _on_launcher_log(self, dic):
         """启动阶段消息（参数校验、Java 流程）：写入日志文件 + 主区控制台。"""
         text = dic["text"]
-        if dic["type"] == "error":
-            events.logger.error("[launcher]" + text)
-        else:
-            events.logger.info("[launcher]" + text)
+        if not dic.get("logged"):
+            if dic["type"] == "error":
+                events.logger.error("[launcher]" + text)
+            else:
+                events.logger.info("[launcher]" + text)
         self.main.append_log("[L] ", text, "launcher")
 
     def _on_game_log(self, dic):

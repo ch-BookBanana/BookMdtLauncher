@@ -337,6 +337,7 @@ def _blob_from_body(body, now=None):
     return {
         "access": body.get("access_token") or None,
         "refresh": body.get("refresh_token") or None,
+        "refreshed_at": int(now),
         "expires_at": expires_at_from(now, body.get("expires_in")),
         "refresh_expires_at":
             expires_at_from(now, body.get("refresh_token_expires_in")),
