@@ -49,7 +49,7 @@ class Mods(QWidget):
     def __init__(self, box):
         super().__init__(box.parent)
         self.parent = box.parent
-        self.game = box.parent.game
+        self.game = getattr(box, "game", None) or box.parent.game
         self._drag_active = False
         self._drag_start = 0
         self._drag_end = 0

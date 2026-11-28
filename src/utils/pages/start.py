@@ -36,6 +36,7 @@ from ..registry import Box, registry
 
 from ._init import *
 from .Stack.gameManager import GameManager
+from .Stack.GameManager.mods import Mods
 
 # 条目 key → 那一项的界面参数（原先写在登记里，现在归本文件自己拿）
 _FIELDS = {
@@ -648,6 +649,8 @@ class Start(Page):
                 self.start.clicked.connect(self.on_start_clicked)
                 self.settings.clicked.connect(
                     lambda: _open_game_manager(self, events.settings["defaultGame"]))
+                self.mod.clicked.connect(
+                    lambda: _open_mods(self, events.settings["defaultGame"]))
 
             def on_start_clicked(self):
                 """开始游戏：先校验这个实例要用的 Java 再放行（缺了就直接走下载流程）。"""
@@ -1097,6 +1100,12 @@ def _open_game_manager(parent, game):
     否则「谁的设置」就成了浮层的隐藏前提，别的入口想给指定实例开管理没法表达。
     """
     open_overlay("core.gameManager", parent, game=game)
+
+
+def _open_mods(parent, game):
+    """直接开 Mods 页，不经过 GameManager 容器。"""
+    page = Mods(Box(parent=parent, game=game))
+    events.emit("stackRequested", page)
 
 def register():
     """底部按钮页的登记。由 pages/builtin.py 调用一次。
