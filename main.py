@@ -63,6 +63,105 @@ def _safe_fmt_exc(exc=None, limit=None):
         return "%s: %s" % (type(exc).__name__, exc)
 
 
+def _native_startup_error(err_msg):
+    """Qt 都起不来时的最后兜底：直接用 Win32 消息框，不再碰 Qt。"""
+    try:
+        ctypes.windll.user32.MessageBoxW(
+            None, err_msg, "Book MDT Launcher - Error", 0x10)
+        return True
+    except BaseException:
+        try:
+            sys.stderr.write(err_msg + "\n")
+            sys.stderr.flush()
+        except BaseException:
+            pass
+        return False
+
+
+def _report_startup_error(err_msg):
+    """启动期异常的统一出口。
+
+    Main 的类定义/注册阶段就可能抛异常，此时 QApplication 还不存在；
+    先补一个临时 QApplication，再建错误对话框。连 Qt 都不可用时退回
+    Win32 MessageBox，保证不会只留一个无窗口进程。
+    """
+    App = globals().get("QApplication")
+    app = None
+    try:
+        if App is not None:
+            app = App.instance()
+        if app is None and App is not None:
+            app = App(sys.argv)
+    except BaseException:
+        app = None
+
+    if app is None:
+        _native_startup_error(err_msg)
+        return
+
+    try:
+        dialog = QDialog()
+        dialog.setWindowTitle("Book MDT Launcher - Error")
+        dialog.setMinimumSize(550, 400)
+        dialog.setWindowFlags(
+            dialog.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+
+        layout = QVBoxLayout(dialog)
+        layout.setSpacing(10)
+        layout.setContentsMargins(15, 15, 15, 15)
+
+        info_label = QLabel(
+            "启动器貌似出现了一点问题，请带上下面这段错误信息前往 "
+            "https://github.com/ch-BookBanana/BookMdtLauncher/issues 提交反馈\n\n"
+            "The launcher seems to have encountered a problem. Please take the"
+            "following error message and submit feedback at "
+            "https://github.com/ch-BookBanana/BookMdtLauncher/issues \n"
+        )
+        info_label.setWordWrap(True)
+        info_label.setStyleSheet("font-size: 13px;")
+        layout.addWidget(info_label)
+
+        text_edit = QTextEdit()
+        text_edit.setReadOnly(True)
+        text_edit.setPlainText(err_msg)
+        text_edit.setStyleSheet(
+            "font-family: Consolas, 'Courier New', monospace; font-size: 12px;")
+        layout.addWidget(text_edit, 1)
+
+        btn_layout = QHBoxLayout()
+        btn_layout.addStretch()
+
+        skip_btn = QPushButton("跳转 Skip")
+        skip_btn.setFixedWidth(120)
+        skip_btn.clicked.connect(lambda: webbrowser.open(
+            "https://github.com/ch-BookBanana/BookMdtLauncher/issues"
+        ))
+        btn_layout.addWidget(skip_btn)
+
+        cancel_btn = QPushButton("取消 Cancel")
+        cancel_btn.setFixedWidth(120)
+        cancel_btn.clicked.connect(dialog.reject)
+        btn_layout.addWidget(cancel_btn)
+
+        layout.addLayout(btn_layout)
+
+        dialog.rejected.connect(app.quit)
+        dialog.exec()
+    except BaseException:
+        _native_startup_error(err_msg)
+
+
+app = None
+if __name__ == "__main__":
+    # 先把 QApplication 放出来：后面 Main 的类定义/注册阶段也可能抛错，
+    # 那时必须已经有一个 QApplication 才能用 PySide6 弹错误框。
+    try:
+        app = QApplication(sys.argv)
+    except BaseException:
+        _native_startup_error(_safe_fmt_exc())
+        os._exit(1)
+
+
 try:
     from src.utils.langer import Langer
     from src.utils.theme import ThemeService
@@ -1817,7 +1916,6 @@ try:
                 return 0, None, last_hr
 
     if __name__ == "__main__":
-        app = QApplication(sys.argv)
         socket = QLocalSocket()
         socket.connectToServer("BookMdtLauncherMI")
 
@@ -1842,55 +1940,10 @@ try:
                 pass
             os._exit(code)
 
+
 except Exception as e:
     err_msg = _safe_fmt_exc(e)
-
     print(err_msg)
-
-    dialog = QDialog()
-    dialog.setWindowTitle("Book MDT Launcher - Error")
-    dialog.setMinimumSize(550, 400)
-    dialog.setWindowFlags(dialog.windowFlags() & ~Qt.WindowContextHelpButtonHint)
-
-    layout = QVBoxLayout(dialog)
-    layout.setSpacing(10)
-    layout.setContentsMargins(15, 15, 15, 15)
-
-    info_label = QLabel(
-        "启动器貌似出现了一点问题，请带上下面这段错误信息前往 "
-        "https://github.com/ch-BookBanana/BookMdtLauncher/issues 提交反馈\n\n"
-        "The launcher seems to have encountered a problem. Please take the"
-        "following error message and submit feedback at "
-        "https://github.com/ch-BookBanana/BookMdtLauncher/issues \n"
-    )
-    info_label.setWordWrap(True)
-    info_label.setStyleSheet("font-size: 13px;")
-    layout.addWidget(info_label)
-
-    text_edit = QTextEdit()
-    text_edit.setReadOnly(True)
-    text_edit.setPlainText(err_msg)
-    text_edit.setStyleSheet("font-family: Consolas, 'Courier New', monospace; font-size: 12px;")
-    layout.addWidget(text_edit, 1)
-
-    btn_layout = QHBoxLayout()
-    btn_layout.addStretch()
-
-    skip_btn = QPushButton("跳转 Skip")
-    skip_btn.setFixedWidth(120)
-    skip_btn.clicked.connect(lambda: webbrowser.open(
-        "https://github.com/ch-BookBanana/BookMdtLauncher/issues"
-    ))
-    btn_layout.addWidget(skip_btn)
-
-    cancel_btn = QPushButton("取消 Cancel")
-    cancel_btn.setFixedWidth(120)
-    cancel_btn.clicked.connect(dialog.reject)
-    btn_layout.addWidget(cancel_btn)
-
-    layout.addLayout(btn_layout)
-
-    dialog.rejected.connect(QApplication.quit)
-    dialog.exec()
+    _report_startup_error(err_msg)
     # 出错分支同样强制退出，避免残留线程导致挂起/崩溃弹窗
     os._exit(1)

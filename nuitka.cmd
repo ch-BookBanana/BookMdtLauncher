@@ -80,17 +80,33 @@ REM  ============================================================
 REM Point PYTHON at your python.org install; or use "python" if in PATH
 set PYTHON=C:\Users\Book\Desktop\BookMDTLauncher\python\python.exe
 
-REM Optional plugin includes: uncomment an option and append a trailing ^ to it
-REM only when inserting it into the command below (before main.py).
-REM  --include-module=PySide6.QtSvg
-REM  --include-module=PySide6.QtSvgWidgets
-REM  --include-module=PySide6.QtXml
+REM Optional heavy modules (keep disabled for the base build):
+REM  --include-module=PySide6.QtMultimedia
+REM  --include-module=PySide6.QtMultimediaWidgets
+REM  --include-qt-plugins=multimedia
+REM  --include-module=PySide6.QtSql
+REM  --include-qt-plugins=sqldrivers
+REM  --include-module=PySide6.QtCharts
+REM  --include-module=PySide6.QtQml
+REM  --include-module=PySide6.QtQuick
+REM  --include-module=PySide6.QtWebEngineWidgets
 REM  --include-package=requests
 
 %PYTHON% -m nuitka ^
   --onefile ^
   --enable-plugin=pyside6 ^
-  --include-qt-plugins=all ^
+  --include-module=PySide6.QtSvg ^
+  --include-module=PySide6.QtSvgWidgets ^
+  --include-module=PySide6.QtXml ^
+  --include-module=PySide6.QtPrintSupport ^
+  --include-module=PySide6.QtOpenGLWidgets ^
+  --include-module=PySide6.QtConcurrent ^
+  --include-module=PySide6.QtUiTools ^
+  --include-module=PySide6.QtStateMachine ^
+  --include-module=PySide6.QtWebSockets ^
+  --include-qt-plugins=platforminputcontexts ^
+  --noinclude-qt-plugins=webview ^
+  --include-package=src.libs.QMdtMsch ^
   --include-data-dir=src=src ^
   --windows-console-mode=attach ^
   --msvc=latest ^

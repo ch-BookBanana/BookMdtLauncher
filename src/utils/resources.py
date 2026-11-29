@@ -39,7 +39,7 @@ __all__ = [
     "TBT_CLOSE", "TBT_MINIMIZE", "TBT_MAXIMIZE", "TBT_MAXIMIZE2",
     # 动作图标
     "ACT_TIPS", "ACT_INTRO", "ACT_ON", "ACT_OFF", "ACT_EYE", "ACT_EYE_OFF", "ACT_DL_LIST", "ACT_UNITS",
-    "ACT_REDO", "ACT_CANCEL", "ACT_CHECK",
+    "ACT_REDO", "ACT_CANCEL", "ACT_CHECK", "ACT_PASTE"
     # 导航
     "NAV_MENU", "NAV_LINK", "NAV_BACK", "NAV_BOOK",
     # 文件
@@ -78,6 +78,7 @@ ACT_UNITS    = "src/assets/actions/units.png"
 ACT_REDO     = "src/assets/actions/redo.png"
 ACT_CANCEL   = "src/assets/actions/cancel.png"
 ACT_CHECK    = "src/assets/actions/check.png"
+ACT_PASTE    = "src/assets/actions/paste.png"
 
 # ─────────────────────────── 导航 src/assets/nav/ ───────────────────────────
 NAV_MENU = "src/assets/nav/menu.png"

@@ -96,4 +96,4 @@ class GameManager(QWidget):
             self.btns[0].click()
 
 
-from .GameManager import gameSettings, mods  # noqa: E402,F401
+from .GameManager import gameSettings, mods, bps  # noqa: E402,F401
