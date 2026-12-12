@@ -302,7 +302,7 @@ class ExportInstance(QWidget):
             # 改端。接收方拿 build 算基座（jarImport.upstream_version），
             # minGameVersion 只是 build 不可用时的兜底。
             for key in ("build", "modifier", "number", "type",
-                        "mod", "modVersion", "minGameVersion"):
+                        "mod", "modVersion", "minGameVersion", "upstream"):
                 meta[key] = str(version.get(key) or "")
         except Exception:
             # 读不到版本就不是致命问题：包照样能导，只是标记文件里少几个字段

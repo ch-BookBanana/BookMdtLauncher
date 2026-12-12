@@ -863,7 +863,9 @@ class mdtManager(QObject):
 
         图标解析优先级：子目录 icon.png > BML.json 的 icon_path > 默认图标。
         icon_path 为 null 或指向无效图片时自动写回默认图标（DEFAULT_ICON）。
-        使用 (jar_mtime, png, png_mtime, png_size) 作为缓存键，避免重复读取 zip。
+        使用 (jar_mtime, jar_size, png, png_mtime, png_size) 作为缓存键，避免重复
+        读取 zip。jar_size 是给 mtime 兜底的：jar 被原地换掉而时间戳被解压工具
+        保留时，只有尺寸会变 —— 它对 mtime 是零成本加固。
 
         fork（MindustryX 等）额外带回 mod / modVersion / minGameVersion 三个字段，
         与 jarImport.read_fork_info 同源：官方包这三项是空串，显示层据此回落。
@@ -909,12 +911,14 @@ class mdtManager(QObject):
 
         jar_path = cls._get_mdt_jar_path(subdir_name)
         jar_mtime = 0
+        jar_size = 0
         try:
             jar_mtime = os.path.getmtime(jar_path)
+            jar_size = os.path.getsize(jar_path)
         except OSError:
             pass
 
-        cache_key = (jar_mtime, png, png_mtime, png_size)
+        cache_key = (jar_mtime, jar_size, png, png_mtime, png_size)
         if subdir_name in cls._mdt_msg_cache:
             cached_key, cached_data = cls._mdt_msg_cache[subdir_name]
             if cached_key == cache_key:
@@ -974,12 +978,15 @@ class mdtManager(QObject):
                 resolved = png_path
                 png_mtime = os.path.getmtime(png_path)
                 png_size = os.path.getsize(png_path)
+            jar_path = self._get_mdt_jar_path(mdt)
             jar_mtime = 0
+            jar_size = 0
             try:
-                jar_mtime = os.path.getmtime(self._get_mdt_jar_path(mdt))
+                jar_mtime = os.path.getmtime(jar_path)
+                jar_size = os.path.getsize(jar_path)
             except OSError:
                 pass
-            new_key = (jar_mtime, resolved, png_mtime, png_size)
+            new_key = (jar_mtime, jar_size, resolved, png_mtime, png_size)
             if self._icon_check_keys.get(mdt) != new_key:
                 # 首次检查只建立基线不通知（启动时 UI 自行加载图标，无需全量刷）
                 first = mdt not in self._icon_check_keys
