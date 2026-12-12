@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -34,6 +35,7 @@ ROOT_INDEX = (
 )
 TIMEOUT = 20
 CACHE_DIR = Path(getPath("BML/cache/BMLLib"))
+TMP_DIR = Path(getPath("BML/.tmp/BMLLib"))
 
 # 全局信号：其他页面/插件不需要拿 resourceLibrary 实例也能订阅。
 events.register("resourceLibraryUpdated", Signal(str, object))
@@ -193,32 +195,59 @@ def _load_index_tree(session: requests.Session, url: str, rel: Path,
     return result
 
 
-def _sync_file(session: requests.Session, filename: str,
-               cache_path: str | Path, info: dict):
+def _payload(raw: bytes):
+    """仅用于通知：JSON 能解析就返回对象，否则原样返回字节。"""
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        return data if isinstance(data, dict) else raw
+    except Exception:
+        return raw
+
+
+def _stage_file(session: requests.Session, target: Path, info: dict,
+                stage_root: Path, index: int):
+    """下载到 staging；返回 (raw, changed, staged_path)。"""
     url = info.get("url")
     expected = info.get("sha256")
     if not isinstance(url, str) or not isinstance(expected, str):
-        return None, False
+        return None, False, None
     expected = expected.lower()
-    target = Path(cache_path)
     if target.is_file():
         try:
             local = target.read_bytes()
             if _sha256(local) == expected:
-                payload = json.loads(local.decode("utf-8"))
-                if isinstance(payload, dict) and isinstance(payload.get("versions"), dict):
-                    return payload, False
+                return local, False, None
         except Exception:
             pass
 
     raw = _get_bytes(session, url)
     if _sha256(raw) != expected:
-        return None, False
-    payload = json.loads(raw.decode("utf-8"))
-    if not isinstance(payload, dict) or not isinstance(payload.get("versions"), dict):
-        return None, False
-    _write_atomic(target, raw)
-    return payload, True
+        return None, False, None
+    staged = stage_root / ("%04d" % index) / target.name
+    _write_atomic(staged, raw)
+    return raw, True, staged
+
+
+def _commit_staged(items: list[tuple[Path, Path]]) -> None:
+    """把所有 staged 文件一次性搬到最终位置。"""
+    for staged, target in items:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(staged, target)
+
+
+def _sync_file(session: requests.Session, filename: str,
+               cache_path: str | Path, info: dict):
+    """单文件兼容入口：仍然先 staging，再立即提交。"""
+    target = Path(cache_path)
+    TMP_DIR.mkdir(parents=True, exist_ok=True)
+    stage_root = Path(tempfile.mkdtemp(prefix="stage-", dir=str(TMP_DIR)))
+    try:
+        raw, changed, staged = _stage_file(session, target, info, stage_root, 0)
+        if staged is not None:
+            _commit_staged([(staged, target)])
+        return raw, changed
+    finally:
+        shutil.rmtree(stage_root, ignore_errors=True)
 
 
 def sync_library_file(filename: str, cache_path: str | Path):
@@ -230,7 +259,8 @@ def sync_library_file(filename: str, cache_path: str | Path):
             return None, False
         for _folder, name, info in items:
             if name == filename:
-                return _sync_file(session, filename, cache_path, info)
+                raw, changed = _sync_file(session, filename, cache_path, info)
+                return _payload(raw) if raw is not None else None, changed
         return None, False
     except Exception:
         return None, False
@@ -364,17 +394,34 @@ class MdtResourceLibrary(QObject):
                             targets[key] = path
                             break
 
-                for key, target in targets.items():
-                    _folder, filename = key
-                    info = entries.get(key)
-                    if info is None:
-                        continue
-                    try:
-                        data, changed = _sync_file(session, filename, target, info)
-                        if data is not None:
-                            results.append((filename, data, changed))
-                    except Exception:
-                        continue
+                TMP_DIR.mkdir(parents=True, exist_ok=True)
+                stage_root = Path(tempfile.mkdtemp(prefix="stage-", dir=str(TMP_DIR)))
+                staged = []
+                try:
+                    for idx, (key, target) in enumerate(targets.items()):
+                        _folder, filename = key
+                        info = entries.get(key)
+                        if info is None:
+                            continue
+                        try:
+                            raw, changed, tmp = _stage_file(
+                                session, target, info, stage_root, idx)
+                        except Exception:
+                            staged.clear()
+                            return None
+                        if raw is None:
+                            staged.clear()
+                            return None
+                        if tmp is not None:
+                            staged.append((tmp, target))
+                        results.append((filename, raw, changed))
+                    # 全部下载并校验成功后才一次性转移，避免缓存目录出现半套文件。
+                    _commit_staged(staged)
+                except Exception:
+                    staged.clear()
+                    return None
+                finally:
+                    shutil.rmtree(stage_root, ignore_errors=True)
             finally:
                 session.close()
             return results
@@ -391,9 +438,10 @@ class MdtResourceLibrary(QObject):
             for token, (filename, _path, callback) in subs:
                 by_name.setdefault(filename, []).append((token, callback))
 
-            for filename, data, changed in result:
+            for filename, raw, changed in result:
                 if not changed:
                     continue
+                data = _payload(raw)
                 self.fileUpdated.emit(filename, data)
                 events.emit("resourceLibraryUpdated", filename, data)
                 for token, callback in by_name.get(filename, ()):
