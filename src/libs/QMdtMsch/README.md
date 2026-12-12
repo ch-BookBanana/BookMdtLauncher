@@ -100,7 +100,7 @@ view.setPadding(4)
   - 2x2 锚点就是左下角；
   - 3x3 锚点是中心；
   - 4x4 左下角要减 1；
-- 有 `-top.png` 时补画顶图层；
+- 只有源码 `icons()` 明确包含的层（如钻头 rotator/top）才叠加；
 - 缺贴图时画带方块名的占位块。
 
 素材来自 Mindustry 源码的：
@@ -109,8 +109,8 @@ view.setPadding(4)
 core/assets-raw/sprites/blocks/
 ```
 
-如果找到游戏包里的 `mdt.jar`，会优先读其中的 `sprites.aatls` + 图集页，
-这和游戏实际使用的贴图一致；没找到才退回 `assets-raw`。也可以显式指定：
+默认只使用内置图集，不会去父级目录或游戏目录找 `mdt.jar`。
+确实需要外部图集时，显式传入：
 
 ```python
 RenderOptions(atlas=r"...\mdt.jar")
@@ -118,16 +118,17 @@ RenderOptions(atlas=r"...\mdt.jar")
 
 ### 内置完整图集
 
-`QMdtMsch/assets/sprites/` 已内置：
+`QMdtMsch/assets/sprites/` 已内置最新 Mindustry `core/assets-raw/sprites`
+打包出的图集：
 
 ```text
 sprites.aatls
-sprites.png / sprites2.png / sprites3.png / sprites4.png
+sprites.png / sprites2.png / sprites3.png / sprites4.png / sprites5.png
 schematic-background.png
 ```
 
-约 7.8MB，包含 5161 个 region。默认直接使用它，不再依赖外部
-`mdt.jar`；需要别的游戏版本时再用 `atlas=` 覆盖。
+约 1.8MB，包含 2208 个 region。它是内置库自己的资源，不依赖运行目录
+里的游戏或父级 `mdt.jar`。
 
 不传 `assets_root` 时会尝试从当前目录及父目录寻找
 `Mindustry-master/core`、`项目/Mindustry-master/core`，也可用环境变量
@@ -138,6 +139,7 @@ schematic-background.png
 这是预览渲染，不是完整游戏渲染器：
 
 - 传送带连接、炮塔炮管、桥/管道 tiling 等 block 专用 drawer 是近似；
-- 不处理 team 颜色、动画、发光、图标合成；
+- team 颜色使用预生成的 `-team-sharded` 图集，不做运行时调色；
+- 不处理动画、发光和完整的图标合成；
 - mod 方块需要把 mod 贴图加入素材目录；
 - 不支持 `contentMap` 的旧版内容 id 重映射。

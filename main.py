@@ -241,6 +241,10 @@ try:
 
             self.saveSettings()
 
+            # 资源库：启动器启动时同步一次；settings 会记住上次成功时间。
+            from src.utils.mdtResourceLibrary import resourceLibrary
+            resourceLibrary.bind_settings(self.settings)
+            resourceLibrary.start()
 
             self.launcher = mdtLauncher(self, self.settings)
             self.githubAPI = GithubAPI()

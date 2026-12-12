@@ -12,10 +12,11 @@ class Origin(Template):
     introUrl    = "https://raw.githubusercontent.com/Anuken/Mindustry/master/README.md"
     releaseRepo = "Anuken/Mindustry"
     iconPath    = ICON_MDT
-    cache_name  = ".origin.json"
+    cache_name  = "origin.json"
+    library_name = "origin.json"
 
     def __init__(self, parent=None, text=None, icon=None):
-        self.tmpPath = getPath(f"BML/cache/search/games/{self.cache_name}")
+        self.tmpPath = getPath(f"BML/cache/BMLLib/mdtCore/{self.cache_name}")
         self.classs = {}
         super().__init__(parent, text, icon)
         self.setClasss()

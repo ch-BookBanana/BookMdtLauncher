@@ -103,7 +103,11 @@ DEFAULT_SCHEMA = {
     },
     "javaPaths": [],
     "gameList": {"<:|default|:>": []},
-    "disabledPlugins": []
+    "disabledPlugins": [],
+    "resourceLibrary": {
+        "lastSync": 0,
+        "interval": 300,
+    }
 }
 
 

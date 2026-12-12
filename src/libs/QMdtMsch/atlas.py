@@ -10,8 +10,9 @@
         每个 region: name:readUTF, left/top/width/height:u16，
         可选 offset、splits、pads（各 4 个 u16）
 
-游戏目录里的 ``mdt.jar`` 同时带 ``sprites.aatls`` 和 ``sprites.png`` 等页面，
-这是与实际游戏完全一致的贴图来源；比 assets-raw 更适合做预览。
+``QMdtMsch/assets/sprites`` 内置了由最新 ``core/assets-raw/sprites`` 打包的
+``sprites.aatls`` 和页面 PNG；内置库默认只读这里，不依赖父级 ``mdt.jar``。
+``find_atlas_jar`` 仅作为显式工具保留。
 """
 
 from __future__ import annotations

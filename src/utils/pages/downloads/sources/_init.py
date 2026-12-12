@@ -2,9 +2,8 @@
 """下载源基类 Template：三个源共用，页面本体在 ../game.py。"""
 
 import copy, hashlib, json, os, re, time, webbrowser
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QIcon, QPixmap, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QHBoxLayout, QLabel, QLineEdit,
@@ -27,6 +26,7 @@ from src.utils.resources import (ACT_EYE, ACT_EYE_OFF, ACT_TIPS, BTN_DOWNLOAD,
                                  FILE_GENERIC, ICON_MDT, ICON_MDTARC, ICON_MDTX,
                                  NAV_LINK, NAV_MENU, TBT_CLOSE)
 from src.utils.registry import Box, registry
+from src.utils.mdtResourceLibrary import resourceLibrary
 
 
 _FIELDS = {
@@ -65,6 +65,8 @@ def unpack_box(parent, text=None, icon=None):
 
 class Template(QWidget):
     introReady = Signal(object)
+    # BML-MdtResourceLibrary 里的文件名；None 表示不走镜像库。
+    library_name = None
     # intro 抓取超时（秒），只作用于附加介绍，子类可覆盖
     introTimeout = 10
 
@@ -77,9 +79,10 @@ class Template(QWidget):
         self.icon = icon
         self._searching = False
         self._action_btns = []
-        self.introReady.connect(self._on_intro_ready, Qt.QueuedConnection)
         self._init_wid()
         events.lang.changed.connect(self.langing)
+        self._library_token = None
+        self._subscribe_library()
 
     def _init_wid(self):
         self.layout = QVBoxLayout(self)
@@ -94,10 +97,6 @@ class Template(QWidget):
         self.action_bar_layout.setSpacing(5)
         self.action_bar_layout.setAlignment(Qt.AlignLeft)
         self.layout.addWidget(self.action_bar)
-
-        # 统一注册搜索按钮（增量/全量），子类无需重复注册
-        self.add_action_btn("core.wid.pages.download.origin.search", lambda: self.search())
-        self.add_action_btn("core.wid.pages.download.origin.searchAll", lambda: self.searchAll())
 
         # 本地导入：装新实例的第二条路（第一条是下面的下载列表）。
         # 挂在下载页这排而不是主页那颗大按钮下面 —— 主页只留一个主动作；
@@ -233,151 +232,38 @@ class Template(QWidget):
             versions.setdefault(category, {})[d["name"]] = d
         return versions
 
-    def _fetch_and_merge(self, pages, per_page, cache):
-        api = events.githubAPI
-        releases_all = []
-        max_workers = min(len(pages) + 1, 8)
-
-        # 不用 with：__exit__ 会 shutdown(wait=True)，会被慢的 intro 连接拖住
-        pool = ThreadPoolExecutor(max_workers=max_workers)
-        try:
-            futures = {
-                pool.submit(api.getRelease, self.releaseRepo, p, per_page): p
-                for p in pages
-            }
-            # intro 挂后台，抓完由 introReady 信号回主线程补写缓存，不阻塞本次搜索
-            if self.introUrl:
-                pool.submit(
-                    events.githubAPI._session.get, self.introUrl,
-                    timeout=self.introTimeout).add_done_callback(self._on_intro_fetched)
-
-            for f in as_completed(futures):
-                try:
-                    ok, data = f.result()
-                    if ok and isinstance(data, list):
-                        releases_all.extend(data)
-                    else:
-                        events.logger.warning(f"[{type(self).__name__}._fetch_and_merge] release page failed: {data}")
-                except Exception as e:
-                    events.logger.error(f"[{type(self).__name__}._fetch_and_merge] release future exception: {e}")
-        finally:
-            pool.shutdown(wait=False, cancel_futures=False)
-
-        fetched = []
-        for r in releases_all:
-            try:
-                d = self.classify(r)
-            except Exception as e:
-                events.logger.error(f"[{type(self).__name__}.classify] {e}")
-                continue
-            category = self._normalize_class(d.get('class'))
-            if category is None or d.get('name') is None:
-                continue
-            fetched.append((category, d))
-
-        cache.setdefault("versions", {})
-        self._merge_releases(cache["versions"], fetched)
-
-        cache["intro"] = cache.get("intro", "")
-
-        cache["versions"] = self._sort_versions(cache["versions"])
-        self._write_cache(cache)
-        return cache
-
-    def _on_intro_fetched(self, fut):
-        """子线程回调：介绍抓到了就交给主线程，失败静默（介绍缺失不影响搜索）。"""
-        try:
-            resp = fut.result()
-        except Exception:
+    def _subscribe_library(self):
+        name = getattr(self, "library_name", None)
+        if not name:
             return
-        if getattr(resp, "status_code", None) == 200 and getattr(resp, "text", ""):
-            self.introReady.emit(resp.text)
+        self._library_token = resourceLibrary.subscribe(
+            name, self.tmpPath, self._on_library_data)
+        self.destroyed.connect(self._unsubscribe_library)
 
-    def _on_intro_ready(self, text):
-        """主线程：把介绍正文补进缓存，下次打开仓库信息页即有内容。"""
-        if not text:
+    def _unsubscribe_library(self, *_args):
+        if self._library_token is not None:
+            resourceLibrary.unsubscribe(self._library_token)
+            self._library_token = None
+
+    def _on_library_data(self, filename, data, changed):
+        if filename != getattr(self, "library_name", None):
             return
-        try:
-            data = self._read_cache()
-            data["intro"] = text
-            self._write_cache(data)
-        except Exception:
-            pass
-        if isinstance(getattr(self, "data", None), dict):
-            self.data["intro"] = text
+        if not isinstance(data, dict):
+            return
+        if changed or not self.data.get("versions"):
+            self.data = data
+            self._on_data_changed()
+
+    def showEvent(self, event):
+        resourceLibrary.attach_window(self.window())
+        resourceLibrary.request_sync()
+        super().showEvent(event)
 
     def _before_search(self):
         pass
 
     def _on_data_changed(self):
         pass
-
-    def _search(self, job, on_done):
-        if self._searching:
-            return
-        self._before_search()
-        self._set_searching(True)
-        safety = QTimer(self)
-        safety.setSingleShot(True)
-        safety.timeout.connect(lambda: self._set_searching(False))
-        safety.start(30000)
-
-        def _on_done(result):
-            if safety.isActive():
-                safety.stop()
-            on_done(result)
-
-        QThTimer.task(0, job, result_callback=_on_done, dedicated=True)
-
-    def search(self):
-        def job(event):
-            cache = self._read_cache()
-            return self._fetch_and_merge([1], 50, cache)
-
-        def on_done(result):
-            self._set_searching(False)
-            if not isinstance(result, Exception) and isinstance(result, dict):
-                self.data = result
-                self._on_data_changed()
-            elif isinstance(result, Exception):
-                events.logger.error(f"[{type(self).__name__}.search] {result}")
-
-        self._search(job, on_done)
-
-    def searchAll(self):
-        def job(event):
-            api = events.githubAPI
-            cache = self._read_cache()
-            per_page = 100
-            pages = [1]
-
-            ok, first_page = api.getRelease(self.releaseRepo, 1, per_page)
-            if not ok or not isinstance(first_page, list):
-                return cache
-
-            releases = first_page
-            if len(first_page) == per_page:
-                current_page = 2
-                while current_page <= 10:
-                    ok, next_page = api.getRelease(self.releaseRepo, current_page, per_page)
-                    if not ok or not isinstance(next_page, list) or len(next_page) == 0:
-                        break
-                    releases.extend(next_page)
-                    pages.append(current_page)
-                    if len(next_page) < per_page:
-                        break
-                    current_page += 1
-            return self._fetch_and_merge(pages, per_page, cache)
-
-        def on_done(result):
-            self._set_searching(False)
-            if not isinstance(result, Exception) and isinstance(result, dict):
-                self.data = result
-                self._on_data_changed()
-            elif isinstance(result, Exception):
-                events.logger.error(f"[{type(self).__name__}.searchAll] {result}")
-
-        self._search(job, on_done)
 
     def classify(self, back):
         raise NotImplementedError("Subclass must implement classify()")

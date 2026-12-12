@@ -24,7 +24,7 @@ import math
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen, QPolygonF
 
-from .atlas import Atlas, AtlasError, find_atlas_jar, load_atlas
+from .atlas import Atlas, AtlasError, load_atlas
 from .model import ContentRef, Point, PointArray, Schematic, Stile
 
 DEFAULT_TILE = 32
@@ -90,7 +90,7 @@ class RenderOptions:
 
 
 class AssetLibrary:
-    """定位贴图：优先用 mdt.jar 的 sprites.aatls，退回 assets-raw。"""
+    """定位贴图：默认只用内置图集；显式传 atlas 才用外部图集。"""
 
     def __init__(self, root: str | Path | None = None,
                  atlas: str | Path | None = None):
@@ -103,14 +103,8 @@ class AssetLibrary:
                 self._index.setdefault(path.stem.lower(), path)
         self.atlas: Atlas | None = None
         if atlas is None:
-            # 先内置图集；没有或用不了再找运行目录里的 mdt.jar。
+            # 内置库不依赖父级目录/游戏目录里的 mdt.jar；只用内置图集。
             self.atlas = load_atlas(None)
-            if self.atlas is None:
-                try:
-                    external = find_atlas_jar(None) or find_atlas_jar(self.root)
-                except Exception:
-                    external = None
-                self.atlas = load_atlas(external)
         else:
             self.atlas = load_atlas(atlas)
 
