@@ -43,10 +43,11 @@ BMLCore 是**承诺稳定**的那一层：里面怎么挪都行，这层的名�
     API_VERSION  宿主 API 版本（插件按它声明自己兼容的范围；semver）
     Plugin       插件基类（元信息 + 生命周期 + 便捷动作 + 能力句柄）
     BMLPlugin    再加上 settings 视图与 workspace
-    registrar    注册 DSL：registrar("命名空间").new/set/…（register 是同一件事）
+    registrar    界面扩展点的登记语法：@registrar("core/pages").add(…)
+                 （服务与值走 register(...)，两者不是同一件事）
     Widgets      现成控件（Bool / Combo / Title…，和内置界面同一套）
     events       事件总线（signals 全走它，插件间的通知都走它）
-    registry     扩展点登记（一般用 registrar("ns") 就够了，需要直连时再用）
+    registry     界面扩展点的仓储（一般用 registrar(...) 就够了，需要直连时再用）
     simple       把「签名是 (parent, root, title) 的控件类」变成 init 工厂
     getPath      取自己的资源（${plugin}/…），换 id、换安装位置都不用改代码
     Signal       PySide6 的 Signal 转一道手（插件模块内部自定义 Qt 信号时用；
@@ -93,61 +94,94 @@ def _is_method(fn):
 
 
 class _DualScope:
-    """registrar(path) 的作用域：先试 v3（装饰器语法），解析不到回退旧 v2。
+    """registrar(path) 的作用域：解析到**唯一**一个目标，解析不到就报错。
 
-    v3：`@registrar("core/theme.changed").connect()`；
-        `register("core/log").info(…)`（运行期读/写走 register）
-    v2（过渡）：`@registrar("core/pages").add(名字, title=…)` 是唯一动词；`new` 已删。
+    两套存储各管一件事，这里按声明把它们分开，不靠 try/except 猜：
+
+      * 服务与值（`core/log`、`core/theme.changed`、自己点上的东西）
+            → btypes 点图（同目录 btypes.py）
+      * 宿主界面扩展点（`core/pages`、`core/tray.menu` …）
+            → registry（utils/registry.py；要构造控件、要覆盖栈、卸载后要按
+              名字对账，那套机器都在那边）
+
+    回退只在 registry **声明过**该接口时发生，否则抛 KeyError —— 路径写错要
+    当场发现，不能表现成「点了没反应」。
     """
+
+    _RUNTIME_ONLY = {"get", "info", "debug", "warning", "error", "entry"}
 
     def __init__(self, path):
         self.path = path
 
-    def _v3(self):
+    # ── 解析 ──
+
+    def _graph(self):
         return _btypes._resolve_dsl(self.path)
+
+    def _ui_declared(self):
+        """这个路径是不是界面扩展点仓储（registry）里声明过的接口。"""
+        try:
+            return bool(registry.declared(self.path))
+        except Exception:
+            return False
+
+    def _unresolved(self, err):
+        """两套存储都没有它 —— 给出能指路的错误。"""
+        return KeyError(
+            "registrar(%r) 解析不到：既不在 btypes 点图（服务与值），"
+            "也不是 registry 里声明过的界面扩展点。界面扩展点要先在 "
+            "utils/pages/builtin.py 里 declare；服务/值请用 register(\"路径\")。"
+            "原始错误：%s: %s" % (self.path, type(err).__name__, err))
+
+    # ── 装饰器 / 运行期动词 ──
 
     def connect(self, callback=None, silent=False):
         if callback is not None:
             raise TypeError(
                 'registrar(...).connect() 只用于装饰器；运行期请用 '
                 'register("路径").connect(callback, silent=…)')
+
         def deco(fn):
             # 类体里的方法：类还没实例化，先挂标记，apply(plugin) 时再连
             if _is_method(fn):
                 return _registrar_mod.Scope(self.path).connect(silent=silent)(fn)
             try:
-                target, _name = self._v3()
-            except Exception:
+                target, _name = self._graph()
+            except Exception as err:
+                if not self._ui_declared():
+                    raise self._unresolved(err) from err
                 return _registrar_mod.registrar(self.path).connect(
                     fn, silent=silent)
             _btypes._connect_silent(target, fn, silent, _btypes._current_owner())
             return fn
+
         return deco
 
     def emit(self, *args):
-        raise TypeError(
-            'registrar(...).emit() 已收紧；运行期请用 register("路径").emit(...)')
-
-    def emit(self, *args):
         try:
-            target, _name = self._v3()
-        except Exception:
+            target, _name = self._graph()
+        except Exception as err:
+            if not self._ui_declared():
+                raise self._unresolved(err) from err
             return _registrar_mod.registrar(self.path).emit(*args)
         target.emit(*args)
         return None
 
-    _RUNTIME_ONLY = {"get", "info", "debug", "warning", "error", "entry"}
-
     def __getattr__(self, item):
+        if item.startswith("__") and item.endswith("__"):
+            # copy / pickle / inspect 会探这些：别让它们撞成 KeyError
+            raise AttributeError(item)
         if item in self._RUNTIME_ONLY:
             raise AttributeError(
                 'registrar(...) 只用于声明/装饰器；运行期请用 register("路径").'
                 + item + "()")
         try:
-            target, _name = self._v3()
-            return getattr(target, item)
-        except Exception:
+            target, _name = self._graph()
+        except Exception as err:
+            if not self._ui_declared():
+                raise self._unresolved(err) from err
             return getattr(_registrar_mod.registrar(self.path), item)
+        return getattr(target, item)
 
 
 class _Registrar:
