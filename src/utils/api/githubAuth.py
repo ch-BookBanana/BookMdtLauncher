@@ -438,6 +438,13 @@ def authorize_device(scope=DEFAULT_SCOPE, timeout=DEFAULT_TIMEOUT, cancel=None,
         except Exception:
             pass
 
+    # 先把验证码交给 UI，让浮层有机会先画出来，再弹浏览器。
+    if cancel is not None:
+        if cancel.wait(1.0):
+            return False, "已取消授权", None
+    else:
+        time.sleep(1.0)
+
     opener = open_url or open_in_browser
     try:
         opened = bool(opener(verification_uri))

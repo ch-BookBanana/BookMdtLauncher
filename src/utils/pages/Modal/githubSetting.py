@@ -189,7 +189,8 @@ class DeviceCodeBoxes(QWidget):
         font.setPointSize(22)
         font.setBold(True)
         painter.setFont(font)
-        for index, rect in self._rects():
+        rects = list(self._rects())
+        for index, rect in rects:
             selected = (selection is not None
                         and selection[0] <= index <= selection[1])
             if selected:
@@ -202,9 +203,11 @@ class DeviceCodeBoxes(QWidget):
             if index < len(self.code):
                 painter.setPen(fg)
                 painter.drawText(rect, Qt.AlignCenter, self.code[index])
-            if index == 3:
-                # 画在第三格右侧的间隙，而不是占用一个字符位
-                dash_rect = QRect(rect.right() + 2, 0, self.GAP + 2, self.BOX_H)
+            if index == 3 and len(rects) > 4:
+                # 横杠画在第 4、5 格之间的完整间隙中央。
+                left = rect.right() + 1
+                right = rects[4][1].left()
+                dash_rect = QRect(left, 0, max(1, right - left), self.BOX_H)
                 painter.setPen(border)
                 painter.drawText(dash_rect, Qt.AlignCenter, "-")
 
@@ -467,8 +470,16 @@ class GithubSetting(QWidget):
             self.close_btn.setToolTip(events.lang.get("core.wid.top.close"))
 
         def closeEvent(self, event):
-            self.owner.close_device_overlay()
+            self.owner.cancel_device()
             super().closeEvent(event)
+
+    def closeEvent(self, event):
+        try:
+            events.githubAPI.cancel_authorize()
+        except Exception:
+            pass
+        self.close_device_overlay()
+        super().closeEvent(event)
 
     class Panel(QWidget):
         def __init__(self, parent=None):
@@ -837,11 +848,16 @@ class GithubSetting(QWidget):
                     cached_data = None
                     try:
                         cache = self._avatar_cache_file()
-                        if os.path.isfile(cache):
-                            with open(cache, "rb") as f:
-                                cached_data = f.read()
+                        marker = cache + ".url"
+                        if os.path.isfile(cache) and os.path.isfile(marker):
+                            with open(marker, "r", encoding="utf-8") as f:
+                                cached_url = f.read().strip()
+                            if cached_url == url:
+                                with open(cache, "rb") as f:
+                                    cached_data = f.read()
                     except Exception:
                         cache = None            # 缓存不可用就别挡着联网这条路
+                        cached_data = None
 
                     def _fetch():
                         try:
@@ -858,7 +874,10 @@ class GithubSetting(QWidget):
                             pass
                         return None
                     def _apply_avatar(data):
-                        if not isValid(self.headIcon):
+                        if not isValid(self.headIcon) or not events.githubAPI.hasToken():
+                            return
+                        user = events.settings["github"].get("user") or {}
+                        if user.get("headurl") != url:
                             return
                         # 主线程创建 QPixmap（QPixmap 是 GUI 类，禁止在子线程创建）
                         if not data:
@@ -883,6 +902,8 @@ class GithubSetting(QWidget):
                             try:
                                 with open(cache, "wb") as f:
                                     f.write(data)
+                                with open(cache + ".url", "w", encoding="utf-8") as f:
+                                    f.write(url)
                             except Exception:
                                 pass
                     if cached_data:
@@ -1084,6 +1105,8 @@ class GithubSetting(QWidget):
 
                 def _fetch_user(self):
                     def _on_user(result):
+                        if not events.githubAPI.hasToken():
+                            return
                         ok, data = result
                         if ok:
                             body = data.get("body", {})
