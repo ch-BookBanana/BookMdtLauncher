@@ -207,7 +207,7 @@ class ExportInstance(QWidget):
     def langing(self):
         lang = events.lang
         self.title.setText(lang.get("core.wid.pages.exportInstance.title"))
-        self.btn_close.setToolTip(lang.get("core.wid.top.close"))
+        self.btn_close.setToolTip(lang.get("core.text.close"))
         self.desc.setText(t(lang.get("core.wid.pages.exportInstance.desc"), self.game))
         self.opt.setText(lang.get("core.wid.pages.exportInstance.opt"))
         self.priv.setText(lang.get("core.wid.pages.exportInstance.priv"))

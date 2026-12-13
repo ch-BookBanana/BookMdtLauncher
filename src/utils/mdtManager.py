@@ -460,6 +460,10 @@ class mdtManager(QObject):
     FOLLOW = "<:|follow|:>"
     # settings["gameList"] 里默认分组的键（是个符号名，显示前要过 i18n 翻成「默认」）
     DEFAULT_GROUP = "<:|default|:>"
+    # 符号键的固定首尾：`<:|…|:>`。这套格式由宿主占用（默认分组、跟随全局等），
+    # 用户建的分组不能长这样，否则会和宿主自己的键撞上。
+    SYMBOL_PREFIX = "<:|"
+    SYMBOL_SUFFIX = "|:>"
 
     DATA_ROOT_NAME = "data"
     DATA_DIR_NAME = "Mindustry"
@@ -1210,6 +1214,110 @@ class mdtManager(QObject):
         对它的任何写操作都报 notFound。
         """
         return self.Editor(self, name)
+
+    # ==================== 分组 ====================
+
+    @classmethod
+    def _reserved_group(cls, name):
+        """分组名是否是宿主占用的符号键格式（`<:|…|:>`）。
+
+        只认首尾标记：开头 `<:|` 或结尾 `|:>` 就算保留 —— 正常分组名不会带这种
+        壳，而这个判据同时挡掉「写全了」「少一半」「只抄了前缀」三种抄错法。
+        """
+        return (name.startswith(cls.SYMBOL_PREFIX)
+                or name.endswith(cls.SYMBOL_SUFFIX))
+
+    def groups(self):
+        """分组表快照：[(分组名, [实例名, ...]), ...]，顺序就是表里的顺序。
+
+        只读拷贝：调用方拿去排版/计数，别直接改返回的列表（改不动真实数据，
+        但容易让人误以为能改）。增删分组走 add_group / delete_group，
+        搬实例走 edit(name).group(...) —— 这里是唯一一处直写方式。
+        """
+        return [(key, list(names))
+                for key, names in (self.settings["gameList"] or {}).items()]
+
+    def add_group(self, name):
+        """新建一个空分组；成功返回 None，失败返回错误码。
+
+        错误码：
+            empty    名字为空（只含空白）
+            reserved 撞了宿主的符号键格式（`<:|…|:>`）
+            dup      与已有分组重名，或撞了默认分组
+
+        分组只活在 settings["gameList"] 里，空组也是合法数据（页面会照常列出）。
+        默认分组的显示名由界面翻译，管理器不掺和 i18n —— 「别叫默认」那条
+        由调用方按当前语言自行拦。
+        """
+        name = str(name or "").strip()
+        if not name:
+            return "empty"
+        if self._reserved_group(name):
+            return "reserved"
+        lists = self.settings["gameList"]
+        if name in lists or name == self.DEFAULT_GROUP:
+            return "dup"
+        lists[name] = []
+        self.on_game_changed.emit({"type": "groupsChanged", "group": name})
+        return None
+
+    def delete_group(self, name):
+        """删除分组：组里的实例移回默认分组（实例本身不动），返回是否删成。
+
+        默认分组、不存在的分组都不删（返回 False），避免手滑把兜底分组清掉。
+        成员先算好再整体赋值：settings 只对「写」发通知，原地 append 不会存盘。
+        """
+        if not name or name == self.DEFAULT_GROUP:
+            return False
+        lists = self.settings["gameList"]
+        if name not in lists:
+            return False
+
+        merged = list(lists.get(self.DEFAULT_GROUP, ()))
+        for game in lists.get(name, ()):
+            if game not in merged:
+                merged.append(game)
+        del lists[name]
+        lists[self.DEFAULT_GROUP] = merged
+        self.on_game_changed.emit({"type": "groupsChanged", "group": name})
+        return True
+
+    def rename_group(self, old, new):
+        """给分组改名；成功返回 None，失败返回错误码。
+
+        错误码：
+            missing  old 不是现有分组（含：想改默认分组 —— 它是个符号键，只能靠
+                     界面翻译成「默认」，不能改名）
+            empty    新名字为空（只含空白）
+            reserved 新名字撞了宿主的符号键格式（`<:|…|:>`）
+            dup      新名字与别的分组重名，或撞了默认分组
+
+        改名不动成员，也不改顺序：整张表按原顺序重建，只有目标键换名字。
+        不重建的话 pop 再插入会把这一组挪到末尾，页签顺序会莫名跳动。
+        成功后发 groupsChanged 事件，事件里带 old / new 两个键。
+        """
+        old = str(old or "")
+        new = str(new or "").strip()
+        lists = self.settings["gameList"]
+        if not old or old == self.DEFAULT_GROUP or old not in lists:
+            return "missing"
+        if not new:
+            return "empty"
+        if self._reserved_group(new):
+            return "reserved"
+        if new == old:
+            return None
+        if new in lists or new == self.DEFAULT_GROUP:
+            return "dup"
+
+        items = [(new if key == old else key, names)
+                 for key, names in lists.items()]
+        lists.clear()
+        for key, names in items:
+            lists[key] = names
+        self.on_game_changed.emit(
+            {"type": "groupsChanged", "group": new, "old_group": old})
+        return None
 
     @classmethod
     def check_name(cls, name):

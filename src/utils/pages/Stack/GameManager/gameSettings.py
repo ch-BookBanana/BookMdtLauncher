@@ -518,7 +518,7 @@ class GameSettings(Scroll):
 
             def langing(self):
                 self.title.setText(events.lang.get(self.TITLE_KEY))
-                self.btn_close.setToolTip(events.lang.get("core.wid.top.close"))
+                self.btn_close.setToolTip(events.lang.get("core.text.close"))
 
             def lighting(self, light):
                 # 关闭按钮图标随主题取色（面板其余部分交给全局 qss）

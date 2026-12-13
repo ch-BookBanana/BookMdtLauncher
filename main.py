@@ -2059,7 +2059,7 @@ try:
                 self.langing()
 
             def langing(self):
-                self.menu_close.setText(self.root.langer.get("core.tray.menu.close"))
+                self.menu_close.setText(self.root.langer.get("core.text.close"))
                 for act, e in getattr(self, "_plugin_actions", ()):
                     act.setText(self.root.langer.get(e.title))
 

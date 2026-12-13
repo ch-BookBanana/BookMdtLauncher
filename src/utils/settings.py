@@ -747,7 +747,7 @@ class AskClose(QWidget):
             self.title.setText(events.lang.get(self.TITLE_KEY))
             self.tip.setText(events.lang.get(self.TIP_KEY))
             self.btn_ok.setText(events.lang.get("core.text.yes"))
-            self.btn_close.setToolTip(events.lang.get("core.wid.top.close"))
+            self.btn_close.setToolTip(events.lang.get("core.text.close"))
 
         def lighting(self, light):
             # 关闭按钮图标随主题取色（面板其余部分交给全局 qss）

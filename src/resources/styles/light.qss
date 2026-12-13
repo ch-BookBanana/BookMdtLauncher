@@ -29,6 +29,25 @@ QWidget[wid="card"] {
     background: rgb(245, 245, 245);
     border-radius: 8px;
 }
+/* 游戏页实例卡片：比正文底色浅一档，靠描边和圆角分层 */
+QWidget[wid="gamecard"] {
+    background: rgb(245, 245, 245);   /* c1：窗口默认色 */
+    border-radius: 8px;
+}
+/* 卡片里的两行字：走 wid，不用控件级样式表（那会把规则铺给子控件） */
+QLabel[wid="cardtitle"] {
+    background: transparent;
+    border: none;
+    color: rgb(0, 0, 0);
+    font-size: 14px;
+    font-weight: 600;
+}
+QLabel[wid="cardsub"] {
+    background: transparent;
+    border: none;
+    color: rgb(59, 59, 59);
+    font-size: 12px;
+}
 /* 纯布局容器：不画自己的底，露出宿主面板（深色主题同一处理） */
 QWidget[wid="plain"] {
     background: transparent;

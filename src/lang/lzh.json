@@ -77,7 +77,6 @@
 
 
 
-    "core.wid.top.close": "闔",
     "core.wid.closeAsk.title": "閉啟動器",
     "core.wid.closeAsk.tip": "欲隱於托盤，抑或逕退？勾其下「存於設置」，後不復問。",
     "core.wid.closeAsk.tray": "隱於托盤",
@@ -179,13 +178,17 @@
     "core.wid.pages.downloadList.active": "下載中",
     "core.wid.pages.downloadList.paused": "已暫停",
     "core.wid.pages.downloadList.pending": "待續傳",
-    "core.wid.pages.downloadList.pause": "暫停",
-    "core.wid.pages.downloadList.resume": "繼續",
-    "core.wid.pages.downloadList.cancel": "取消",
     "core.wid.pages.downloadList.continue": "續傳",
-    "core.wid.pages.downloadList.delete": "刪除",
 
     "core.wid.pages.game": "藏戲",
+    "core.wid.pages.game.addGroup": "增組",
+    "core.wid.pages.game.addGroup.tip": "新組名",
+    "core.wid.pages.game.addGroup.empty": "組名不可空",
+    "core.wid.pages.game.addGroup.reserved": "以 <:| 或 |:> 起結者，乃宿所專，更之",
+    "core.wid.pages.game.addGroup.dup": "已有同名之組",
+    "core.wid.pages.game.renameGroup": "易組名",
+    "core.wid.pages.game.delGroup": "刪組",
+    "core.wid.pages.game.delGroup.tip": "刪所選之組乎？其中實例將歸於本設：",
     "core.wid.pages.gameManager": "遊戲管理",
 
     "core.wid.pages.gameManage.java.follow": "隨全局",
@@ -219,7 +222,6 @@
     "core.wid.pages.setting.launcher.java.add": "添爪哇",
     "core.wid.pages.setting.launcher.java.add.ok": "已識爪哇 $1",
 
-    "core.tray.menu.close": "闔",
 
     "core.github.token":       "GitHub\n\n--常道API--\n餘次:$1\n復時:$2\n--搜檢API--\n餘次:$3\n復時:$4",
     "core.github.token.none":  "GitHub\n未登，登之可得\n多搜檢之數\n\n--常道API--\n餘次:$1\n復時:$2\n--搜檢API--\n餘次:$3\n復時:$4",
@@ -258,10 +260,15 @@
     "core.github.settings.latencyError": "請求有誤: $1",
 
 
+    "core.text.resume": "繼續",
+    "core.text.pause": "暫停",
+    "core.text.close": "闔",
+    "core.text.delete": "刪",
     "core.text.cancel": "罷",
     "core.text.yes": "諾",
     "core.text.done": "畢",
     "core.text.return": "歸",
+    "core.text.all": "盡",
     "core.text.default": "本設",
     "core.text.basedOn": "（本於 $1）",
     "core.text.save": "存之",

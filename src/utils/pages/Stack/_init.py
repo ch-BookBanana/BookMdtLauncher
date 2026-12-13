@@ -132,7 +132,7 @@ class FloatingStack(QWidget):
             self.layout.addWidget(self.back,0,Qt.AlignHCenter)
 
             # 清空整个栈按钮（叉号）
-            self.btn_close = self.NavBtn(self, TBT_CLOSE, "core.wid.top.close", self.parent.clear)
+            self.btn_close = self.NavBtn(self, TBT_CLOSE, "core.text.close", self.parent.clear)
             self.layout.addWidget(self.btn_close,0,Qt.AlignHCenter)
 
         def refresh(self):

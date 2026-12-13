@@ -467,7 +467,7 @@ class GithubSetting(QWidget):
             self.copy_btn.setText(events.lang.get("core.github.settings.device.copyAgain"))
             self.open_btn.setText(events.lang.get("core.github.settings.device.open"))
             self.code_boxes.setToolTip(events.lang.get("core.github.settings.device.selectTip"))
-            self.close_btn.setToolTip(events.lang.get("core.wid.top.close"))
+            self.close_btn.setToolTip(events.lang.get("core.text.close"))
 
         def closeEvent(self, event):
             self.owner.cancel_device()

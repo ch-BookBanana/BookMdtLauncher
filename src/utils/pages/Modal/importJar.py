@@ -182,7 +182,7 @@ class ImportJar(QWidget):
     def langing(self):
         lang = events.lang
         self.title.setText(lang.get("core.wid.pages.importJar.title"))
-        self.btn_close.setToolTip(lang.get("core.wid.top.close"))
+        self.btn_close.setToolTip(lang.get("core.text.close"))
         self.btn_pick.setText(lang.get("core.wid.pages.importJar.pick"))
         self.file.setPlaceholderText(lang.get("core.wid.pages.importJar.file"))
         self.input.setPlaceholderText(lang.get("core.wid.pages.importJar.name"))

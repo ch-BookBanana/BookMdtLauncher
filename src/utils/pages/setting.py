@@ -488,7 +488,7 @@ class Setting(Page):
                     self.title.setText(events.lang.get("core.wid.pages.setting.launcher.java.add"))
                     self.dir.setText(self.folder)
                     self.btn_ok.setText(events.lang.get("core.text.yes"))
-                    self.btn_close.setToolTip(events.lang.get("core.wid.top.close"))
+                    self.btn_close.setToolTip(events.lang.get("core.text.close"))
                     if self.error is not None:
                         # 错误态：目录不可用，提示行只说原因
                         self.msg.setStyleSheet("font-size: 13px; color: %s;"

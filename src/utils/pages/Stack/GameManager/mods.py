@@ -514,7 +514,7 @@ class Mods(QWidget):
 
         def langing(self):
             self.title.setText("删除模组")
-            self.btn_close.setToolTip(events.lang.get("core.wid.top.close"))
+            self.btn_close.setToolTip(events.lang.get("core.text.close"))
             self.warn.setText(
                 f"确定删除选中的 {len(self.mods)} 个模组文件？此操作不可撤销。")
             self.btn_ok.setText("删除")

@@ -77,7 +77,6 @@
 
 
 
-    "core.wid.top.close": "关闭",
     "core.wid.closeAsk.title": "关闭启动器",
     "core.wid.closeAsk.tip": "要隐藏到托盘，还是直接退出启动器？勾上下面的「保存到设置」，以后就不问了。",
     "core.wid.closeAsk.tray": "隐藏到托盘",
@@ -180,13 +179,17 @@
     "core.wid.pages.downloadList.active": "下载中",
     "core.wid.pages.downloadList.paused": "已暂停",
     "core.wid.pages.downloadList.pending": "待续传",
-    "core.wid.pages.downloadList.pause": "暂停",
-    "core.wid.pages.downloadList.resume": "继续",
-    "core.wid.pages.downloadList.cancel": "取消",
     "core.wid.pages.downloadList.continue": "续传",
-    "core.wid.pages.downloadList.delete": "删除",
 
     "core.wid.pages.game": "游戏",
+    "core.wid.pages.game.addGroup": "添加分组",
+    "core.wid.pages.game.addGroup.tip": "新分组名称",
+    "core.wid.pages.game.addGroup.empty": "分组名不能为空",
+    "core.wid.pages.game.addGroup.reserved": "以 <:| 或 |:> 开头结尾的名称是保留标识符，换一个",
+    "core.wid.pages.game.addGroup.dup": "已存在同名分组，换个名字",
+    "core.wid.pages.game.renameGroup": "重命名分组",
+    "core.wid.pages.game.delGroup": "删除分组",
+    "core.wid.pages.game.delGroup.tip": "删除所选分组？组里的实例会移回默认分组：",
     "core.wid.pages.gameManager": "游戏管理",
 
     "core.wid.pages.gameManage.java.follow": "跟随全局",
@@ -222,7 +225,6 @@
     "core.wid.pages.setting.launcher.java.add": "添加Java",
     "core.wid.pages.setting.launcher.java.add.ok": "已识别 Java $1",
 
-    "core.tray.menu.close": "关闭",
 
 
 
@@ -263,10 +265,15 @@
     "core.github.settings.latencyError": "请求失败: $1",
 
 
+    "core.text.resume": "继续",
+    "core.text.pause": "暂停",
+    "core.text.close": "关闭",
+    "core.text.delete": "删除",
     "core.text.cancel": "取消",
     "core.text.yes": "确定",
     "core.text.done": "完成",
     "core.text.return": "返回",
+    "core.text.all": "全部",
     "core.text.default": "默认",
     "core.text.basedOn": "（基于 $1）",
     "core.text.save": "保存",

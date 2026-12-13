@@ -369,15 +369,15 @@ class DlListPage(QWidget):
             if task_info.get("kind") == "active":
                 if task_info.get("paused"):
                     self.status_label.setText(events.lang.get("core.wid.pages.downloadList.paused"))
-                    self.btn_primary.setText(events.lang.get("core.wid.pages.downloadList.resume"))
+                    self.btn_primary.setText(events.lang.get("core.text.resume"))
                 else:
                     self.status_label.setText(events.lang.get("core.wid.pages.downloadList.active"))
-                    self.btn_primary.setText(events.lang.get("core.wid.pages.downloadList.pause"))
-                self.btn_secondary.setText(events.lang.get("core.wid.pages.downloadList.cancel"))
+                    self.btn_primary.setText(events.lang.get("core.text.pause"))
+                self.btn_secondary.setText(events.lang.get("core.text.cancel"))
             else:
                 self.status_label.setText(events.lang.get("core.wid.pages.downloadList.pending"))
                 self.btn_primary.setText(events.lang.get("core.wid.pages.downloadList.continue"))
-                self.btn_secondary.setText(events.lang.get("core.wid.pages.downloadList.delete"))
+                self.btn_secondary.setText(events.lang.get("core.text.delete"))
             self._update_buttons()
 
         def _connect_task_signals(self):

@@ -791,7 +791,7 @@ class Template(QWidget):
 
         def langing(self):
             self.btn_ok.setText(events.lang.get("core.text.yes"))
-            self.btn_close.setToolTip(events.lang.get("core.wid.top.close"))
+            self.btn_close.setToolTip(events.lang.get("core.text.close"))
         
         def lighting(self, light: bool):
             # 关闭按钮图标：随主题取色（本页其余控件由全局 qss 控制）
