@@ -41,6 +41,10 @@ _FIELDS = {
 }
 
 
+# 当前页发起的下载任务；QDownloader 自己保活，这里只负责收尾引用。
+_ACTIVE_DOWNLOADS = []
+
+
 def unpack_box(parent, text=None, icon=None):
     """条目 init 收到 Box 时，把它拆成 (父控件, 文案 key, 图标路径)。
 

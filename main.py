@@ -242,11 +242,6 @@ try:
 
             self.saveSettings()
 
-            # 资源库：启动器启动时同步一次；settings 会记住上次成功时间。
-            from src.utils.mdtResourceLibrary import resourceLibrary
-            resourceLibrary.bind_settings(self.settings)
-            resourceLibrary.start()
-
             self.launcher = mdtLauncher(self, self.settings)
             self.githubAPI = GithubAPI()
             self.githubAPI.bindSettings(self.settings)
@@ -301,6 +296,12 @@ try:
             _attach_java_ui(self)
 
             startup.register(self)
+
+            # 等窗口/下载页都构造并订阅完之后，再发起第一次资源库同步。
+            # settings 会记住上次成功时间，间隔未到则跳过。
+            from src.utils.mdtResourceLibrary import resourceLibrary
+            resourceLibrary.bind_settings(self.settings)
+            resourceLibrary.start()
 
         def _focus_after_login(self):
             """登录完成后把启动器拉到前台。"""

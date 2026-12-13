@@ -133,8 +133,10 @@ def _index_entries(data: dict) -> list[dict]:
 
 def _read_index(session: requests.Session, url: str, rel: Path,
                 expected: str | None, root: bool = False):
+    """返回 (index_data, changed)。changed 表示索引文件本身是否更新。"""
     cache = CACHE_DIR / rel / "index.json"
     raw = None
+    changed = False
     if not root and isinstance(expected, str) and cache.is_file():
         try:
             local = cache.read_bytes()
@@ -146,32 +148,38 @@ def _read_index(session: requests.Session, url: str, rel: Path,
         try:
             raw = _get_bytes(session, url)
         except Exception:
-            return None
+            return None, False
         if not root and isinstance(expected, str) and _sha256(raw) != expected.lower():
-            return None
+            return None, False
+        old = None
+        try:
+            old = cache.read_bytes()
+        except Exception:
+            old = None
+        changed = raw != old
         _write_atomic(cache, raw)
     try:
         data = json.loads(raw.decode("utf-8"))
     except Exception:
-        return None
-    return data if isinstance(data, dict) else None
+        return None, False
+    return (data if isinstance(data, dict) else None), changed
 
 
 def _load_index_tree(session: requests.Session, url: str, rel: Path,
                      expected: str | None = None, root: bool = False,
-                     seen: set | None = None) -> list[tuple[Path, str, dict]] | None:
-    """递归遍历索引。返回 (所在目录, 文件名, entry) 列表。
+                     seen: set | None = None):
+    """递归遍历索引。返回 ((所在目录, 文件名, entry) 列表, index_changed)。
 
-    type=index 的 entry 写入 <name>/index.json，并继续遍历它的 entries。
+    第一步只更新/校验 index；file 的哈希校验留给第二阶段。
     """
     if seen is None:
         seen = set()
-    data = _read_index(session, url, rel, expected, root=root)
+    data, changed = _read_index(session, url, rel, expected, root=root)
     if data is None:
-        return None
+        return None, False
     key = str(rel).lower()
     if key in seen:
-        return []
+        return [], changed
     seen.add(key)
 
     result = []
@@ -185,14 +193,15 @@ def _load_index_tree(session: requests.Session, url: str, rel: Path,
             child_url = entry.get("url") or entry.get("index_url")
             if not isinstance(child_url, str):
                 continue
-            child_items = _load_index_tree(
+            child_items, child_changed = _load_index_tree(
                 session, child_url, child, entry.get("sha256"),
                 root=False, seen=seen)
+            changed = changed or child_changed
             if child_items:
                 result.extend(child_items)
         else:
             result.append((rel, name, entry))
-    return result
+    return result, changed
 
 
 def _payload(raw: bytes):
@@ -254,7 +263,7 @@ def sync_library_file(filename: str, cache_path: str | Path):
     """同步单个文件（保留给脚本/兼容调用；界面用 resourceLibrary）。"""
     session = requests.Session()
     try:
-        items = _load_index_tree(session, ROOT_INDEX, Path(), root=True)
+        items, _changed = _load_index_tree(session, ROOT_INDEX, Path(), root=True)
         if not items:
             return None, False
         for _folder, name, info in items:
@@ -377,9 +386,11 @@ class MdtResourceLibrary(QObject):
             results = []
             session = requests.Session()
             try:
-                items = _load_index_tree(session, ROOT_INDEX, Path(), root=True)
+                items, index_changed = _load_index_tree(
+                    session, ROOT_INDEX, Path(), root=True)
                 if items is None:
                     return None
+                # index 没变也继续走第二阶段：逐个校验全部 file 的 sha256。
 
                 # 遍历所有 index 的 file entry；默认保持 BMLLib/<folder>/<file>。
                 entries = {}
@@ -434,8 +445,10 @@ class MdtResourceLibrary(QObject):
             self._mark_sync()
             events.emit("resourceLibrarySynced")
 
+            # 用当前订阅表，而不是本轮开始时的快照：同步期间新开的下载页
+            # 也要收到这一轮结果，否则会空等下一次 5 分钟同步。
             by_name: dict[str, list[tuple[int, object]]] = {}
-            for token, (filename, _path, callback) in subs:
+            for token, (filename, _path, callback) in self._subs.items():
                 by_name.setdefault(filename, []).append((token, callback))
 
             for filename, raw, changed in result:

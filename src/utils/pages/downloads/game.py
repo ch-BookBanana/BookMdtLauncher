@@ -44,7 +44,6 @@ from ...registry import Box, registry
 
 
 
-_ACTIVE_DOWNLOADS = []
 
 
 
