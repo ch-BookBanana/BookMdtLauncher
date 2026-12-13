@@ -732,8 +732,17 @@ class Start(Page):
 
             def _on_game_changed(self, data):
                 """newGame/deleteGame/nameChanged/groupChanged/iconChanged → 精确更新对应条目。"""
-                etype = data["type"]
-                game = data["game"]
+                etype = data.get("type")
+                if etype == "groupsChanged":
+                    # 分组增删/改名没有 game 字段，整体重建分组。
+                    self.rebuild()
+                    default = self.groups.get("<:|default|:>")
+                    if default is not None:
+                        default.show_items()
+                    return
+                game = data.get("game")
+                if game is None:
+                    return
                 if etype == "newGame":
                     # checkGame 总是把新游戏追加到 default 组
                     group = self.groups.get("<:|default|:>")
