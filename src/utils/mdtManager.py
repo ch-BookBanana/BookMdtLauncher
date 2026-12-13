@@ -1227,6 +1227,22 @@ class mdtManager(QObject):
         return (name.startswith(cls.SYMBOL_PREFIX)
                 or name.endswith(cls.SYMBOL_SUFFIX))
 
+    def group_name_error(self, name, old=None):
+        """分组名校验：合法返回 None，否则返回错误码（empty / reserved / dup）。
+
+        界面拿它做输入时的即时反馈，add_group / rename_group 落表前也走同一条，
+        免得「界面说能建、落表说重名」这种两套规则。old 是改名时的原名字：
+        改成自己不算重名。
+        """
+        name = str(name or "").strip()
+        if not name:
+            return "empty"
+        if self._reserved_group(name):
+            return "reserved"
+        if name != old and name in self.settings["gameList"]:
+            return "dup"
+        return None
+
     def groups(self):
         """分组表快照：[(分组名, [实例名, ...]), ...]，顺序就是表里的顺序。
 
@@ -1250,14 +1266,10 @@ class mdtManager(QObject):
         由调用方按当前语言自行拦。
         """
         name = str(name or "").strip()
-        if not name:
-            return "empty"
-        if self._reserved_group(name):
-            return "reserved"
-        lists = self.settings["gameList"]
-        if name in lists or name == self.DEFAULT_GROUP:
-            return "dup"
-        lists[name] = []
+        err = self.group_name_error(name)
+        if err:
+            return err
+        self.settings["gameList"][name] = []
         self.on_game_changed.emit({"type": "groupsChanged", "group": name})
         return None
 
@@ -1301,14 +1313,11 @@ class mdtManager(QObject):
         lists = self.settings["gameList"]
         if not old or old == self.DEFAULT_GROUP or old not in lists:
             return "missing"
-        if not new:
-            return "empty"
-        if self._reserved_group(new):
-            return "reserved"
+        err = self.group_name_error(new, old)
+        if err:
+            return err
         if new == old:
             return None
-        if new in lists or new == self.DEFAULT_GROUP:
-            return "dup"
 
         items = [(new if key == old else key, names)
                  for key, names in lists.items()]

@@ -17,21 +17,22 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 游戏页。顶部是分组筛选条（「全部」+ 多选分组），下面是操作行与实例卡片网格。
 """
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QInputDialog, QLabel,
-                               QLineEdit, QMessageBox, QPushButton, QSizePolicy,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QPushButton,
+                               QSizePolicy, QVBoxLayout, QWidget)
 
 from src.BMLCore import registrar
 from ..events import events
 from ..jarImport import version_text
 from ..mdtManager import mdtManager
+from ..options.items import Input
 from ..options.scrolls import Scroll
 from ..options.tabBar import MultiTabBar
 from ..resources import BTN_GAME
 
 from ._init import *
+from .Modal._init import OverlayCard
 
 
 class ElidedLabel(QLabel):
@@ -128,6 +129,135 @@ class GameCard(QWidget):
             mdtManager.release_icon_pixmap(self.game)
             self._held = False
             self.icon.clear()
+
+
+class GroupNameCard(OverlayCard):
+    """新建 / 重命名分组：输入框 + 即时校验 + 确定。
+
+    走叠加浮层（overlayRequested），不用系统输入框：宿主里所有弹窗都是这套
+    面板，主题、遮罩、文案一处管。
+    """
+
+    WIDTH = 380
+    HEIGHT = 190
+
+    saved = Signal(str)
+
+    def __init__(self, parent=None, mode="add", old=""):
+        self.mode = mode
+        self.old = old
+        self.TITLE_KEY = ("core.wid.pages.game.renameGroup" if mode == "rename"
+                          else "core.wid.pages.game.addGroup")
+        super().__init__(parent)
+
+    def init_body(self, layout):
+        self.hint = QLabel()
+        self.hint.setProperty("wid", "title")
+        self.hint.setStyleSheet("font-size: 12px;")
+        layout.addWidget(self.hint, 0)
+
+        self.input = Input()
+        self.input.setProperty("wid", "input")
+        self.input.setFixedHeight(32)
+        self.input.setClearButtonEnabled(True)
+        self.input.setMaxLength(24)
+        if self.old:
+            self.input.setText(self.old)
+        layout.addWidget(self.input, 0)
+
+        self.tip = QLabel()
+        self.tip.setProperty("wid", "text")
+        self.tip.setStyleSheet("font-size: 12px; color: rgb(214, 62, 62);")
+        self.tip.setWordWrap(True)
+        layout.addWidget(self.tip, 0)
+        layout.addStretch(1)
+
+        self.bottom = QWidget()
+        self.bottom.setProperty("wid", "plain")
+        layout.addWidget(self.bottom, 0)
+        row = QHBoxLayout(self.bottom)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        row.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.btn_ok = QPushButton()
+        self.btn_ok.setProperty("wid", "btn")
+        self.btn_ok.setFixedSize(80, 30)
+        self.btn_ok.clicked.connect(self._on_ok)
+        row.addWidget(self.btn_ok, 0)
+
+        self.input.textChanged.connect(self._validate)
+        self.input.returnPressed.connect(self._on_ok)
+        self._validate()
+
+    def langing(self):
+        super().langing()
+        self.hint.setText(events.lang.get("core.wid.pages.game.addGroup.tip"))
+        self.btn_ok.setText(events.lang.get("core.text.yes"))
+        self._validate()
+
+    def _validate(self, *_):
+        err = self.parent._group_name_error(self.input.text(), self.old)
+        self.tip.setText(
+            events.lang.get(f"core.wid.pages.game.addGroup.{err}") if err else "")
+        self.btn_ok.setEnabled(err is None)
+
+    def _on_ok(self):
+        if self.parent._group_name_error(self.input.text(), self.old):
+            return
+        name = self.input.text().strip()
+        err = self.parent._save_group(self.mode, self.old, name)
+        if err:
+            self.tip.setText(events.lang.get(err))
+            return
+        self.saved.emit(name)
+        self._close()
+
+
+class GroupDeleteCard(OverlayCard):
+    """删除分组确认：警示文案 + 红底白字确认按钮。"""
+
+    WIDTH = 380
+    HEIGHT = 170
+    TITLE_KEY = "core.wid.pages.game.delGroup"
+
+    def __init__(self, parent=None, groups=()):
+        self.groups = list(groups)
+        super().__init__(parent)
+
+    def init_body(self, layout):
+        self.warn = QLabel()
+        self.warn.setProperty("wid", "text")
+        self.warn.setStyleSheet("font-size: 13px;")
+        self.warn.setWordWrap(True)
+        layout.addWidget(self.warn, 0)
+        layout.addStretch(1)
+
+        self.bottom = QWidget()
+        self.bottom.setProperty("wid", "plain")
+        layout.addWidget(self.bottom, 0)
+        row = QHBoxLayout(self.bottom)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        row.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.btn_ok = QPushButton()
+        self.btn_ok.setProperty("wid", "btn")
+        self.btn_ok.setFixedSize(80, 30)
+        # 删除是危险操作，不吃确定按钮那套配色
+        self.btn_ok.setStyleSheet(
+            "background-color: rgb(214, 62, 62); color: white; border: none;")
+        self.btn_ok.clicked.connect(self._on_ok)
+        row.addWidget(self.btn_ok, 0)
+
+    def langing(self):
+        super().langing()
+        tip = events.lang.get("core.wid.pages.game.delGroup.tip")
+        names = " / ".join(self.parent._label(k) for k in self.groups)
+        self.warn.setText(f"{tip}\n{names}")
+        self.btn_ok.setText(events.lang.get("core.text.delete"))
+
+    def _on_ok(self):
+        self.parent._delete_groups(self.groups)
+        self._close()
 
 
 @registrar("core/pages").add("game")
@@ -371,69 +501,48 @@ class Game(Page):
         # ─────────────────── 增 / 删分组 ───────────────────
 
         def _on_add_group(self):
-            title = events.lang.get("core.wid.pages.game.addGroup")
-            name, ok = QInputDialog.getText(
-                self, title, events.lang.get("core.wid.pages.game.addGroup.tip"),
-                QLineEdit.Normal, "")
-            if not ok:
-                return
-            err = self._create_group(name)
-            if err:
-                QMessageBox.warning(self, title, events.lang.get(err))
-
-        def _create_group(self, name):
-            """建一个空分组；失败返回错误用的语言键，成功返回 None。
-
-            落表由 mdtManager.add_group 负责（校验 + 通知都在那边）；
-            「不能叫默认」是界面层的显示规则，按当前语言在这里拦。
-            """
-            if (name or "").strip() == events.lang.get("core.text.default"):
-                return "core.wid.pages.game.addGroup.dup"
-            err = events.mdtManager.add_group(name)
-            if err:
-                return f"core.wid.pages.game.addGroup.{err}"
-            self.refresh()
-            return None
+            card = GroupNameCard(self, mode="add")
+            card.saved.connect(self._on_group_saved)
+            events.emit("overlayRequested", card)
 
         def _on_rename_group(self):
             custom = [k for k in self.selected_groups
                       if k != mdtManager.DEFAULT_GROUP]
             if len(custom) != 1 or len(self.selected_groups) != 1:
                 return
-            old = custom[0]
-            title = events.lang.get("core.wid.pages.game.renameGroup")
-            new, ok = QInputDialog.getText(
-                self, title, events.lang.get("core.wid.pages.game.addGroup.tip"),
-                QLineEdit.Normal, old)
-            if not ok:
-                return
-            if (new or "").strip() == events.lang.get("core.text.default"):
-                QMessageBox.warning(
-                    self, title, events.lang.get("core.wid.pages.game.addGroup.dup"))
-                return
-            err = events.mdtManager.rename_group(old, new)
-            if err in ("empty", "dup", "reserved"):
-                QMessageBox.warning(
-                    self, title,
-                    events.lang.get(f"core.wid.pages.game.addGroup.{err}"))
-                return
-            # 名字换了：选中跟到新名字上（refresh 重铺后按键选中）
+            card = GroupNameCard(self, mode="rename", old=custom[0])
+            card.saved.connect(self._on_group_saved)
+            events.emit("overlayRequested", card)
+
+        def _on_group_saved(self, name):
+            """改名 / 新建成功：重铺页签，选中跟到这个名字上。"""
             self.refresh()
-            self.top.tabs.select_groups([new.strip()])
+            self.top.tabs.select_groups([name])
+
+        def _group_name_error(self, name, old=None):
+            """界面层的名字规则：管理器那条 + 「别叫默认」。
+
+            后者是译文，只有界面知道当前叫「默认」「Default」还是「本設」。
+            """
+            text = (name or "").strip()
+            if text and text == events.lang.get("core.text.default"):
+                return "dup"
+            return events.mdtManager.group_name_error(text, old)
+
+        def _save_group(self, mode, old, name):
+            """落表；成功返回 None，失败返回错误用的语言键。"""
+            if mode == "rename":
+                err = events.mdtManager.rename_group(old, name)
+            else:
+                err = events.mdtManager.add_group(name)
+            return None if not err else f"core.wid.pages.game.addGroup.{err}"
 
         def _on_del_group(self):
             groups = [k for k in self.selected_groups
                       if k != mdtManager.DEFAULT_GROUP]
             if not groups:
                 return
-            title = events.lang.get("core.wid.pages.game.delGroup")
-            tip = events.lang.get("core.wid.pages.game.delGroup.tip")
-            tip += " " + " / ".join(self._label(k) for k in groups)
-            answer = QMessageBox.question(
-                self, title, tip, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if answer != QMessageBox.Yes:
-                return
-            self._delete_groups(groups)
+            events.emit("overlayRequested", GroupDeleteCard(self, groups))
 
         def _delete_groups(self, groups):
             """删掉指定分组（成员移回默认组由 mdtManager.delete_group 负责）。"""
