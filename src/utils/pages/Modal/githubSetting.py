@@ -117,7 +117,7 @@ class DeviceCodeBoxes(QWidget):
                           self.BOX_H)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setToolTip("拖动选择验证码，Ctrl+C 复制")
-        events.theme.changed.connect(lambda *_: self.update())
+        events.lazy_theme(self, lambda *_: self.update())
 
     def _rects(self):
         x = 0
@@ -239,7 +239,7 @@ class LatencyBadge(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(40)
         self._timer.timeout.connect(self._tick)
-        events.theme.changed.connect(self.lighting)
+        events.lazy_theme(self, self.lighting)
         self.lighting(self._light)
 
     def set_status(self, text, level="neutral", bars=None):
@@ -386,7 +386,7 @@ class GithubSetting(QWidget):
             QApplication.clipboard().setText(self.code)
             self.init_wid()
             self.langing()
-            events.lang.changed.connect(self.langing)
+            events.lazy_lang(self, self.langing)
 
         def init_wid(self):
             layout = QVBoxLayout(self)
@@ -557,7 +557,7 @@ class GithubSetting(QWidget):
                     self.parent = parent
                     self.init_ui()
                     self.lighting(bool(events.settings["theme"]))
-                    events.theme.changed.connect(self.lighting)
+                    events.lazy_theme(self, self.lighting)
 
                 def init_ui(self):
                     self.setFixedSize(30, 30)
@@ -594,7 +594,7 @@ class GithubSetting(QWidget):
                     self._authing = False
                     self.init_wid()
                     self.langing()
-                    events.lang.changed.connect(self.langing)
+                    events.lazy_lang(self, self.langing)
 
                 def init_wid(self):
                     self.layout = self.scroll_layout

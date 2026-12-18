@@ -55,8 +55,8 @@ class NavBtn(QPushButton):
         self.init_ui()
         self.init_wid()
         self.lighting(bool(events.settings["theme"]))
-        events.theme.changed.connect(self.lighting)
-        events.lang.changed.connect(self.langing)
+        events.lazy_theme(self, self.lighting)
+        events.lazy_lang(self, self.langing)
 
     def init_ui(self):
         self.setFixedSize(self.WIDTH, self.HEIGHT)

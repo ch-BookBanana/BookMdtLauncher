@@ -73,8 +73,8 @@ class ImportJar(QWidget):
         self.lighting(bool(events.settings.get("theme")))
         self._refresh()
         # 总线补主题会立刻回调一次 lighting，所以必须放在控件建好之后
-        events.theme.changed.connect(self.lighting)
-        events.lang.changed.connect(self.langing)
+        events.lazy_theme(self, self.lighting)
+        events.lazy_lang(self, self.langing)
 
     # ---------- 界面 ----------
 

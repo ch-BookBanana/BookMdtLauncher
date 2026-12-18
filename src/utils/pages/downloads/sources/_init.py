@@ -84,7 +84,7 @@ class Template(QWidget):
         self._searching = False
         self._action_btns = []
         self._init_wid()
-        events.lang.changed.connect(self.langing)
+        events.lazy_lang(self, self.langing)
         self._library_token = None
         self._subscribe_library()
 
@@ -285,8 +285,8 @@ class Template(QWidget):
             self.setProperty("wid_","game-card")
             self.setMaximumWidth(600)
             self.init_wid()
-            events.theme.changed.connect(self.lighting)
-            events.lang.changed.connect(self.langing)
+            events.lazy_theme(self, self.lighting)
+            events.lazy_lang(self, self.langing)
 
         def sizeHint(self):
             h = super().sizeHint().height()
@@ -546,7 +546,7 @@ class Template(QWidget):
                 self.setAttribute(Qt.WA_StyledBackground, True)
                 self.setObjectName("item")
                 self.init_wid()
-                events.theme.changed.connect(self.lighting)
+                events.lazy_theme(self, self.lighting)
 
             def set_data(self, data: dict, icon_pixmap=None):
                 self.data = data or {}
@@ -569,8 +569,8 @@ class Template(QWidget):
                     self._tooltip_key = tooltip_key
                     self._is_show = True   # 悬浮 Item 时是否显示该按钮
                     self.init_ui()
-                    events.theme.changed.connect(self.lighting)
-                    events.lang.changed.connect(self.langing)
+                    events.lazy_theme(self, self.lighting)
+                    events.lazy_lang(self, self.langing)
 
                 def init_ui(self):
                     self.setFixedSize(20, 20)
@@ -706,8 +706,8 @@ class Template(QWidget):
             self.lighting(bool(events.settings.get("theme")))
             self._init_name_input()
             self._start_validation()
-            events.theme.changed.connect(self.lighting)
-            events.lang.changed.connect(self.langing)
+            events.lazy_theme(self, self.lighting)
+            events.lazy_lang(self, self.langing)
 
         def init_wid(self):
             self.setFixedSize(320, 190)
@@ -1016,8 +1016,8 @@ class Template(QWidget):
             self.init_wid()
             self.langing()
             self.lighting(bool(events.settings.get("theme")))
-            events.theme.changed.connect(self.lighting)
-            events.lang.changed.connect(self.langing)
+            events.lazy_theme(self, self.lighting)
+            events.lazy_lang(self, self.langing)
 
         def init_wid(self):
             self.layout = QVBoxLayout(self)
@@ -1212,8 +1212,8 @@ class Template(QWidget):
                 self.init_wid()
                 self.langing()
                 self.lighting(bool(events.settings.get("theme")))
-                events.theme.changed.connect(self.lighting)
-                events.lang.changed.connect(self.langing)
+                events.lazy_theme(self, self.lighting)
+                events.lazy_lang(self, self.langing)
 
             def init_wid(self):
                 self.layout = QHBoxLayout(self)

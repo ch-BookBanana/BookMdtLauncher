@@ -368,7 +368,7 @@ class Start(Page):
                     self.have_game = True
                     self.init_wid()
                     self.langing()
-                    events.lang.changed.connect(self.langing)
+                    events.lazy_lang(self, self.langing)
 
                 def init_wid(self):
                     self.layout = QVBoxLayout(self)
@@ -413,7 +413,7 @@ class Start(Page):
                     super().__init__(parent)
                     self.init_wid()
                     self.langing()
-                    events.lang.changed.connect(self.langing)
+                    events.lazy_lang(self, self.langing)
 
                 def init_wid(self):
                     self.layout = QVBoxLayout(self)
@@ -436,7 +436,7 @@ class Start(Page):
                     super().__init__(parent)
                     self.init_wid()
                     self.langing()
-                    events.lang.changed.connect(self.langing)
+                    events.lazy_lang(self, self.langing)
 
                 def init_wid(self):
                     self.layout = QVBoxLayout(self)
@@ -460,7 +460,7 @@ class Start(Page):
                     super().__init__(parent)
                     self.init_wid()
                     self.langing()
-                    events.lang.changed.connect(self.langing)
+                    events.lazy_lang(self, self.langing)
 
                 def init_wid(self):
                     self.layout = QVBoxLayout(self)
@@ -497,7 +497,7 @@ class Start(Page):
                     super().__init__(parent)
                     self.init_wid()
                     self.langing()
-                    events.lang.changed.connect(self.langing)
+                    events.lazy_lang(self, self.langing)
 
                 def init_wid(self):
                     self.layout = QVBoxLayout(self)
@@ -534,7 +534,7 @@ class Start(Page):
             self.tags = _log_tag_colors(self.light)
             self.have_game = True     # 是否有可用实例：无实例时按钮层整层隐藏
             self.init_wid()
-            events.theme.changed.connect(self.lighting)
+            events.lazy_theme(self, self.lighting)
             # 切页时 QStackedWidget 会自己把目标页 show 出来，所以每次切页都要重压一次显隐
             self.stack.currentChanged.connect(self._sync_have_game)
 
@@ -619,7 +619,7 @@ class Start(Page):
                 self.init_wid()
                 self.langing()
                 self.setAttribute(Qt.WA_StyledBackground,False)
-                events.lang.changed.connect(self.langing)
+                events.lazy_lang(self, self.langing)
 
             def init_wid(self):
                 self.layout = QGridLayout(self)
@@ -785,8 +785,8 @@ class Start(Page):
                     self.body.hide()
                     self.langing()
                     self.add_many(games)
-                    events.theme.changed.connect(self.lighting)
-                    events.lang.changed.connect(self.langing)
+                    events.lazy_theme(self, self.lighting)
+                    events.lazy_lang(self, self.langing)
 
                 def init_wid(self):
                     self.layout = QVBoxLayout(self)
@@ -976,7 +976,7 @@ class Start(Page):
                 self.parent.consoles.append(self)
                 self.init_wid()
                 self.lighting(self.parent.light)
-                events.theme.changed.connect(self.lighting)
+                events.lazy_theme(self, self.lighting)
 
             def init_wid(self):
                 self.layout = QVBoxLayout(self)

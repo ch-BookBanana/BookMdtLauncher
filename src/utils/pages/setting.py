@@ -120,7 +120,7 @@ class Setting(Page):
                 self.icon=icon
 
                 self._init_wid()
-                events.lang.changed.connect(self.langing)
+                events.lazy_lang(self, self.langing)
 
             def _init_wid(self):
                 self.layout = QVBoxLayout(self)
@@ -409,8 +409,8 @@ class Setting(Page):
                     self.init_wid()
                     self.langing()
                     self.lighting(bool(events.settings.get("theme")))
-                    events.theme.changed.connect(self.lighting)
-                    events.lang.changed.connect(self.langing)
+                    events.lazy_theme(self, self.lighting)
+                    events.lazy_lang(self, self.langing)
 
                 def init_wid(self):
                     self.setFixedSize(360, 160)

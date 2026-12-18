@@ -75,8 +75,8 @@ class TabButton(QPushButton):
         self.setIconSize(QSize(16, 16))
         self.langing()
         self.lighting(bool(events.settings["theme"]))
-        events.theme.changed.connect(self.lighting)
-        events.lang.changed.connect(self.langing)
+        events.lazy_theme(self, self.lighting)
+        events.lazy_lang(self, self.langing)
 
     def langing(self):
         if self.text_ is not None:

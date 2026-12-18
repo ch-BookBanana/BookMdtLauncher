@@ -56,7 +56,7 @@ class DlListPage(QWidget):
         self._last_java_paused = None   # 检测循环上次看到的 Java 暂停状态（变化时记日志）
         self.init_ui()
         self.langing()
-        events.lang.changed.connect(self.langing)
+        events.lazy_lang(self, self.langing)
         # 初始化时立即扫描一次，随后周期刷新
         self._timer = QThTimer.taskP(1000, self._snapshot_tasks, result_callback=self._render_items)
         QThTimer.task(0, self._snapshot_tasks, result_callback=self._render_items)

@@ -128,6 +128,7 @@ class Langer(QObject):
             return
         self._loaded = sig
         self.current_lang = lang
+        self.revision = getattr(self, "revision", 0) + 1
 
         lang_path = getPath(f"src/lang/{lang}.json")
         default_lang_path = getPath(f"src/lang/{self.default_lang}.json")

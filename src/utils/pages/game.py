@@ -775,7 +775,7 @@ class Game(Page):
             self.selected_groups = []
             self.top.tabs.selectionChanged.connect(self._on_selection)
             events.mdtManager.on_game_changed.connect(self._on_game_changed)
-            events.lang.changed.connect(self._on_lang_changed)
+            events.lazy_lang(self, self._on_lang_changed)
             # 直接写 settings 的路径（插件、别的页面）不走 mdtManager 的事件，
             # 再订一份存储变更；页面销毁时把订阅摘掉，watchers 里不留死引用。
             watch = self._on_settings_changed
@@ -1107,7 +1107,7 @@ class Game(Page):
             layout.addLayout(row2)
 
             self._style_select_bar(bool(events.settings.get("theme")))
-            events.theme.changed.connect(self._style_select_bar)
+            events.lazy_theme(self, self._style_select_bar)
 
         def _move_game(self, game, delta):
             """在所属分组内前移/后移一位，保存并刷新。"""

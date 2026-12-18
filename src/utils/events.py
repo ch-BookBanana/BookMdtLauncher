@@ -84,6 +84,20 @@ class EventBus(QObject):
         """翻译服务（就是宿主的 Langer）。"""
         return self._root.langer
 
+    def lazy_theme(self, widget, callback):
+        """主题变化延迟应用：可见时订阅，隐藏时退订，Show 时补一次。"""
+        from .lazyApply import LazyApply
+        theme = self.theme
+        return LazyApply(widget, theme, theme.changed,
+                         lambda: theme.light, callback)
+
+    def lazy_lang(self, widget, callback):
+        """语言变化延迟应用：可见时订阅，隐藏时退订，Show 时补一次。"""
+        from .lazyApply import LazyApply
+        lang = self.lang
+        return LazyApply(widget, lang, lang.changed,
+                         lambda: lang.current_lang, callback)
+
     @property
     def shell(self):
         """宿主体（三栏页容器）：从注册表取，不另存一份。"""

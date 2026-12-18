@@ -71,6 +71,8 @@ class FloatingStack(QWidget):
         self.left.refresh()
 
     def add_page(self,wid):
+        from src.utils.themeScope import theme_scope
+        theme_scope.register(wid)
         # 入栈：添加页面并切换到栈顶（已在栈中先移出，支持 deletable=False 后复用）
         if self.main.indexOf(wid) >= 0:
             self.main.removeWidget(wid)
@@ -153,8 +155,8 @@ class FloatingStack(QWidget):
                 self.setProperty("wid","btn-tool")
                 self.langing()
                 self.lighting(events.settings["theme"])
-                events.theme.changed.connect(self.lighting)
-                events.lang.changed.connect(self.langing)
+                events.lazy_theme(self, self.lighting)
+                events.lazy_lang(self, self.langing)
                 if callback is not None:
                     self.clicked.connect(lambda: callback())
 

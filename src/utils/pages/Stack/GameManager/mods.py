@@ -263,7 +263,7 @@ class Mods(QWidget):
         self.delete_all_btn.clicked.connect(self._delete_selected)
 
         self._style_select_bar(bool(events.settings["theme"]))
-        events.theme.changed.connect(self._style_select_bar)
+        events.lazy_theme(self, self._style_select_bar)
 
     def _style_select_bar(self, light):
         for btn, path in ((self.invert_btn, ACT_REDO),
@@ -857,7 +857,7 @@ class Mods(QWidget):
             self.action_btn.clicked.connect(
                 lambda: self.toggleRequested.emit(self._id))
             self.layout.addWidget(self.action_btn, 0)
-            events.theme.changed.connect(self.lighting)
+            events.lazy_theme(self, self.lighting)
 
         def showEvent(self, event):
             super().showEvent(event)

@@ -88,8 +88,8 @@ class ExportInstance(QWidget):
         self.langing()
         self.lighting(bool(events.settings.get("theme")))
         self._refresh()
-        events.theme.changed.connect(self.lighting)
-        events.lang.changed.connect(self.langing)
+        events.lazy_theme(self, self.lighting)
+        events.lazy_lang(self, self.langing)
 
     # ---------- 界面 ----------
 

@@ -145,3 +145,6 @@ class Page():
 
         cls_right = self.Right if hasattr(self, 'Right') else Rightw
         self.right = cls_right(self)
+        from ..themeScope import theme_scope
+        for root in (self.left, self.main, self.right):
+            theme_scope.register(root)

@@ -28,7 +28,8 @@ init = {
 
 from PySide6.QtCore import Qt, QObject, QEvent, QTimer, QSize, QByteArray, Signal
 from PySide6.QtGui import (
-    QColor, QPixmap, QIcon, QFont, QCursor, QAction, QPainter, QPainterPath
+    QColor, QPixmap, QIcon, QFont, QCursor, QAction, QPainter, QPainterPath,
+    QPalette
 )
 from PySide6.QtWidgets import (
     QWidget, QScrollBar, QApplication, QHBoxLayout, QVBoxLayout, QStackedWidget, QPushButton, QLabel,
@@ -200,6 +201,12 @@ try:
     class Main():
         def __init__(self,app):
             self.app = app
+            from src.utils.themeScope import theme_scope
+            theme_scope.bind(app)
+            font = QFont()
+            font.setFamily("Microsoft Yahei")
+            font.setPointSize(8)
+            app.setFont(font)
         
             # 全局拦截滚动条右键菜单
             class _ScrollBarFilter(QObject):
@@ -423,6 +430,11 @@ try:
             except Exception:
                 pass
             try:
+                from src.utils.themeScope import theme_scope
+                theme_scope.shutdown()
+            except Exception:
+                pass
+            try:
                 QThTimer.shutdown()
             except Exception:
                 pass
@@ -609,19 +621,18 @@ try:
                 if extra:
                     qss = qss.rstrip() + "\n\n" + "\n\n".join(x.strip() for x in extra) + "\n"
 
-                app = QApplication.instance()
-                if app:
-                    app.setStyleSheet(qss)
-                    self.logger.debug(f"Loading QtStyleSheet from {theme_file}:\n{qss} ")
-
-                font = QFont()
-                font.setFamily("Microsoft Yahei")
-                font.setPointSize(8)
-                app.setFont(font)
+                from src.utils.themeScope import theme_scope, popup_qss
+                # 完整样式只应用到页面/chrome 根控件；QMenu / QToolTip /
+                # QComboBox 弹层等顶层浮窗在 Show 时单独套 popup_qss。
+                theme_scope.set_theme(qss, popup_qss(qss))
 
                 # 广播主题变化：控件的 lighting 接在 ThemeService.changed 上；
                 # qss 已经刷完，此刻广播新主题（插件侧走 core/theme）
                 self.theme.set(is_light)
+                pal = self.window.palette()
+                pal.setColor(QPalette.Window, QColor(self.theme.get("panel_alt")))
+                self.window.setPalette(pal)
+                self.window.setAutoFillBackground(True)
                 self.logger.info(t(self.langer.get("core.log.info.themeChange"), "light" if is_light else "dark"))
             finally:
                 # 完成：重新启用绘制（异常也保证恢复，避免窗口卡在不绘制状态）
@@ -809,6 +820,11 @@ try:
                 # 放在最后建，层序天然在浮层之上（它显示时浮层一定是关着的）。
                 self._dropHint = DropHint(self)
                 self._dropHint.setGeometry(0, 0, self.width(), self.height())
+
+                from src.utils.themeScope import theme_scope
+                for root in (self.left, self.lline, self.stren,
+                             self.main.top, self.main.tline):
+                    theme_scope.register(root)
 
             def _on_drag_requested(self, phase, event):
                 """遮罩层请求拖动无边框窗口：转给窗口自己那套 drag_begin/move/end。"""
@@ -1063,7 +1079,7 @@ try:
 
                         self.init_ui()
                         self.init_wid()
-                        events.theme.changed.connect(self.lighting)
+                        events.lazy_theme(self, self.lighting)
 
                     def init_ui(self):
                         self.setFixedSize(180, 40)
@@ -1242,8 +1258,8 @@ try:
                             self.text_ = text
                             self.init_ui()
                             self.init_wid()
-                            events.theme.changed.connect(self.lighting)
-                            events.lang.changed.connect(self.langing)
+                            events.lazy_theme(self, self.lighting)
+                            events.lazy_lang(self, self.langing)
 
                         def init_ui(self):
                             self.setFixedSize(180, 40)
@@ -1440,7 +1456,7 @@ try:
                             self._user_fetching = False
                             self._auth_generation = 0
                             self.init_ui()
-                            events.theme.changed.connect(self.lighting)
+                            events.lazy_theme(self, self.lighting)
                             self.clicked.connect(self.root.window.openGithubSetting)
                             self.root.githubAPI.refreshed.connect(self._update_tooltip)
                             self.root.githubAPI.authChanged.connect(self._refresh_icon)
@@ -1696,7 +1712,7 @@ try:
                             self.parent = parent
                             self.root = root
                             self.init_ui()
-                            events.theme.changed.connect(self.lighting)
+                            events.lazy_theme(self, self.lighting)
                             self.shown = True
                             self.hide()
                             self._active_state = None
@@ -1769,7 +1785,7 @@ try:
                             self.logo_ = logo
                             self.setLogo_ = 0
                             self.init_ui()
-                            events.theme.changed.connect(self.lighting)
+                            events.lazy_theme(self, self.lighting)
 
                         def init_ui(self):
                             self.setFixedSize(30,30)
@@ -2192,7 +2208,10 @@ try:
                 sys.stderr.flush()
             except Exception:
                 pass
-            os._exit(code)
+            # 不要让进程在 Qt/shiboken 仍加载时被 os._exit 强制终止：
+            # Windows 会进入 DLL detach，PySide6 的 shiboken6 曾在这里崩溃。
+            # 正常退出让 Python/Qt 自己完成清理；aboutToQuit 已停掉后台线程。
+            sys.exit(code)
 
 
 except Exception as e:

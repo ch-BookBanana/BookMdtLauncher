@@ -204,8 +204,8 @@ class GameSettings(Scroll):
             self.init_wid()
             self.langing()      # 总线只在切换时广播，首次文案得自己填
             self.lighting(bool(events.settings["theme"]))
-            events.theme.changed.connect(self.lighting)
-            events.lang.changed.connect(self.langing)
+            events.lazy_theme(self, self.lighting)
+            events.lazy_lang(self, self.langing)
 
         def init_wid(self):
             self.row = QHBoxLayout(self)
@@ -259,7 +259,7 @@ class GameSettings(Scroll):
             self.init_ui()
             self.init_wid()
             self.langing()      # 初次文案：总线只在切语言时回调，不会补这一次
-            events.lang.changed.connect(self.langing)
+            events.lazy_lang(self, self.langing)
 
         @property
         def game(self):
@@ -476,8 +476,8 @@ class GameSettings(Scroll):
                 self.init_wid()
                 self.langing()
                 self.lighting(bool(events.settings.get("theme")))
-                events.theme.changed.connect(self.lighting)
-                events.lang.changed.connect(self.langing)
+                events.lazy_theme(self, self.lighting)
+                events.lazy_lang(self, self.langing)
 
             def init_wid(self):
                 self.setFixedSize(self.WIDTH, self.HEIGHT)

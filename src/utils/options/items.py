@@ -46,8 +46,8 @@ class Bool(SettingItem, QWidget):
         self.introable = False
         self.tipsable = False
         self.init_wid()
-        events.theme.changed.connect(self.lighting)
-        events.lang.changed.connect(self.langing)
+        events.lazy_theme(self, self.lighting)
+        events.lazy_lang(self, self.langing)
 
     def init_wid(self):
         self.setFixedHeight(40)
@@ -151,8 +151,8 @@ class Slider(SettingItem, QWidget):
         self.introable = False
         self.tipsable = False
         self.init_wid()
-        events.theme.changed.connect(self.lighting)
-        events.lang.changed.connect(self.langing)
+        events.lazy_theme(self, self.lighting)
+        events.lazy_lang(self, self.langing)
 
     def init_wid(self):
         class Slid(QSlider):
@@ -372,8 +372,8 @@ class Combo(SettingItem, QWidget):
         self.introable = False
         self.tipsable = False
         self.init_wid()
-        events.theme.changed.connect(self.lighting)
-        events.lang.changed.connect(self.langing)
+        events.lazy_theme(self, self.lighting)
+        events.lazy_lang(self, self.langing)
 
     def init_wid(self):
         self.setFixedHeight(40)
