@@ -500,6 +500,10 @@ class Settings(MutableMapping):
             return issues
         for key, value in file_settings.items():
             if key not in default:
+                # gameList 的键是用户分组名，不能按默认 schema 的键集合丢弃。
+                if path == "gameList." and isinstance(value, list) and all(
+                        isinstance(x, str) for x in value):
+                    default[key] = value
                 continue
             cur = default[key]
             if isinstance(cur, dict):

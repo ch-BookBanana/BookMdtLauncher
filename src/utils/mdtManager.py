@@ -484,6 +484,7 @@ class mdtManager(QObject):
         super().__init__(parent)
         self.settings = settings
         self.timer = None
+        self._batch_group = False
         self.checkGame()
         self.icon_timer = QThTimer.taskP(1000, lambda e: self.check_icons())
         self.icon_timer.setParent(self)
@@ -1273,6 +1274,28 @@ class mdtManager(QObject):
         self.on_game_changed.emit({"type": "groupsChanged", "group": name})
         return None
 
+    def batch_group(self, games, group):
+        """批量把实例移入分组：复用 Editor.group，结束时统一保存一次。
+
+        返回 [(实例名, ok, error), ...]。
+        """
+        self._batch_group = True
+        result = []
+        try:
+            for name in list(dict.fromkeys(games or ())):
+                editor = self.edit(name)
+                editor.group(group)
+                result.append((name, editor.ok, editor.error))
+        finally:
+            self._batch_group = False
+        moved = [name for name, ok, _err in result if ok]
+        if moved:
+            # Editor.group 的原地列表修改不会触发 settings watcher，这里统一落盘。
+            self.settings.save()
+            self.on_game_changed.emit({
+                "type": "groupsChanged", "group": group, "games": moved})
+        return result
+
     def delete_group(self, name):
         """删除分组：组里的实例移回默认分组（实例本身不动），返回是否删成。
 
@@ -1698,9 +1721,10 @@ class mdtManager(QObject):
                 while self.name in games:
                     games.remove(self.name)
             lists.setdefault(name, []).append(self.name)
-            self._scanner.on_game_changed.emit({
-                "type": "groupChanged", "game": self.name,
-                "old_group": old_name, "group": name})
+            if not self._scanner._batch_group:
+                self._scanner.on_game_changed.emit({
+                    "type": "groupChanged", "game": self.name,
+                    "old_group": old_name, "group": name})
             return self._ok()
 
         def delete(self):

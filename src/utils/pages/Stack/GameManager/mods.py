@@ -311,6 +311,7 @@ class Mods(QWidget):
         self.tabbar.hide()
         self.search_head.show()
         self.stack.setCurrentWidget(self.search_page)
+        self.search_scroll.bar().setValue(0)
         self._fill_search()
 
     def _exit_search(self):
@@ -322,6 +323,7 @@ class Mods(QWidget):
         else:
             self.tabbar.hide()
             self.stack.setCurrentWidget(self.empty_page)
+        self.scroll.bar().setValue(0)
         self._update_select_bar()
 
     def _fill_search(self):

@@ -154,6 +154,10 @@ class GameSettings(Scroll):
         elif etype in ("iconChanged", "groupChanged"):
             if data["game"] != self.game:
                 return
+        elif etype == "groupsChanged":
+            if self.game in (data.get("games") or ()):
+                self.refresh()
+            return
         elif etype == "deleteGame":
             if data["game"] == self.game:
                 events.emit("stackClosed", self, True)
@@ -353,13 +357,14 @@ class GameSettings(Scroll):
 
             self.buttons = [
                 self._button("core.wid.pages.gameManage.rename", self.Rename),
-                self._button("core.wid.pages.gameManage.group", self.Group),
+                self._button("core.wid.pages.gameManage.group", None,
+                             on_click=self.change_group),
                 # 导出插在删除之前：删除不可逆，用户手滑时中间多隔一个按钮
                 self._button("core.wid.pages.gameManage.export", ExportInstance),
                 self._button("core.wid.pages.gameManage.delete", self.Delete, danger=True)
             ]
 
-        def _button(self, key, page, danger=False):
+        def _button(self, key, page, danger=False, on_click=None):
             """按钮行里的一颗按钮：点击弹出对应的叠加浮层；删除是危险操作，单独压红。
 
             内容区（表单、确认文字）待定，页面里暂时只有标题栏。
@@ -370,9 +375,24 @@ class GameSettings(Scroll):
             btn.setFixedSize(122, 40)
             if danger:
                 btn.setStyleSheet("color: rgb(214, 62, 62); border: 1px solid rgb(214, 62, 62);")
-            btn.clicked.connect(lambda: self.open_page(page))
+            btn.clicked.connect(
+                on_click if on_click is not None else (lambda: self.open_page(page)))
             self.l2.addWidget(btn)
             return btn
+
+        def change_group(self):
+            from src.utils.pages.game import open_change_group
+            current = group_of(events.settings, self.game)
+            card = open_change_group(
+                self, current=current, games=[self.game], show_new=True)
+            card.result.connect(self._on_group_result)
+
+        def _on_group_result(self, data):
+            group = data.get("group") if isinstance(data, dict) else None
+            games = (data.get("games") if isinstance(data, dict) else None) \
+                or [self.game]
+            if group and games:
+                events.mdtManager.batch_group(games, group)
 
         def open_page(self, page):
             """把页面实例化后交给叠加浮层：遮罩、居中、叠层都由浮层统一管。"""
@@ -648,119 +668,16 @@ class GameSettings(Scroll):
                     return
                 self._close()
 
-        class Group(Page):
-            """更改分组弹层：分组列表（互斥单选）+ 确定。
-
-            选项直接取 settings["gameList"] 的键——分组只活在那张表里，
-            没有别的地方记着一共有哪些组。条目用设置页那套 Bool（勾选图标 +
-            文本），塞进同一个 QButtonGroup 就成了互斥单选。
-            比其它弹层高 60%（190 → 304），多出来的高度全给列表滚动用。
-            """
-
-            TITLE_KEY = "core.wid.pages.gameManage.group"
-            TIP_KEY = "core.wid.pages.gameManage.group.tip"
-            HEIGHT = 304            # 其余弹层是 190，这里是它的 1.6 倍
-
-            def init_body(self, layout):
-                self._choice = self._current_group()
-                self._items = []
-
-                layout.addSpacing(10)
-
-                self.tip = QLabel()
-                self.tip.setProperty("wid", "text")
-                self.tip.setStyleSheet("font-size: 14px;")
-                layout.addWidget(self.tip, 0)
-
-                layout.addSpacing(10)
-
-                self.box = QWidget()
-                self.box.setProperty("wid", "panel-alt")
-                self.box.setAttribute(Qt.WA_StyledBackground, True)
-                self.scroll = Scroll(self, content=self.box,
-                                     margins=(10, 5, 10, 5))
-                layout.addWidget(self.scroll, 1)
-
-                layout.addSpacing(10)
-
-                self.bottom = QWidget()
-                self.bottom.setStyleSheet("background: transparent;")
-                layout.addWidget(self.bottom, 0)
-                self.bottom_l = QHBoxLayout(self.bottom)
-                self.bottom_l.setContentsMargins(0, 0, 0, 0)
-                self.bottom_l.setSpacing(8)
-                self.bottom_l.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-
-                self.btn_ok = QPushButton()
-                self.btn_ok.setProperty("wid", "btn")
-                self.btn_ok.setFixedSize(80, 30)
-                self.btn_ok.clicked.connect(self._on_ok)
-                self.bottom_l.addWidget(self.btn_ok, 0)
-
-                # 互斥靠这一个组：条目只管往里加按钮，选中态由 Qt 自己管
-                self.choices = QButtonGroup(self)
-                self.choices.setExclusive(True)
-                self._build()
-
-            # ---------- 组装 ----------
-            def _current_group(self):
-                """当前分组；settings 里没登记（含 game 为空）按默认分组算。"""
-                return group_of(events.settings, self.game) or mdtManager.DEFAULT_GROUP
-
-            def _label(self, name):
-                """条目要显示的文本：默认分组是个符号键，得翻成「默认」。
-
-                别的分组名不是词条，langer.get() 查不到会原样返回，
-                所以自定义组名照样显示自己，只有默认组那条会被翻译——
-                顺带让它在切语言时自动跟着变。
-                """
-                if name == mdtManager.DEFAULT_GROUP:
-                    return "core.text.default"
-                return name
-
-            def _build(self):
-                """按 gameList 的键铺一组互斥项，勾上当前分组。"""
-                for name in events.settings["gameList"]:
-                    item = Bool(self.scroll, self._label(name))
-                    item.setStyleSheet("background: transparent;")
-                    self.choices.addButton(item.btn)
-                    # 只认被勾上的那个；老项被组里自动取消时也会回调，忽略掉
-                    item.btn.toggled.connect(
-                        lambda checked, name=name: self._pick(name) if checked else None)
-                    self.scroll.add(item)
-                    self._items.append(item)
-                    if name == self._choice:
-                        item.btn.setChecked(True)
-
-            def _pick(self, name):
-                self._choice = name
-
-            def langing(self):
-                super().langing()
-                self.tip.setText(events.lang.get(self.TIP_KEY))
-                self.btn_ok.setText(events.lang.get("core.text.yes"))
-
-            def _on_ok(self):
-                """提交：分组只写在 settings 里，搬表的活交给 Editor.group。
-
-                失败（实例没了 / 磁盘错）就不关窗，把失败摆在提示行上，
-                免得用户以为换成功了、退出来发现还在原组。
-                """
-                editor = events.mdtManager.edit(self.game)
-                editor.group(self._choice)
-                if not editor.ok:
-                    self.tip.setStyleSheet("font-size: 14px; color: red;")
-                    self.tip.setText(events.lang.get("core.wid.pages.gameManage.failed"))
-                    self._set_ok_enabled(False)
-                    return
-                self._close()
-
         class Delete(Page):
             """删除游戏弹层：警示文案 + 红底白字确认按钮。"""
 
             TITLE_KEY = "core.wid.pages.gameManage.delete"
             TIP_KEY = "core.wid.pages.gameManage.delete.tip"
             CONFIRM_KEY = "core.wid.pages.gameManage.delete.confirm"
+
+            def __init__(self, parent=None, games=None):
+                self.games = list(games) if games is not None else None
+                super().__init__(parent)
 
             def init_body(self, layout):
                 layout.addStretch(1)
@@ -792,18 +709,24 @@ class GameSettings(Scroll):
 
             def langing(self):
                 super().langing()
-                self.warn.setText(events.lang.get(self.TIP_KEY))
+                text = events.lang.get(self.TIP_KEY)
+                if self.games and len(self.games) > 1:
+                    text += "\n" + " / ".join(self.games)
+                self.warn.setText(text)
                 self.btn_ok.setText(events.lang.get(self.CONFIRM_KEY))
 
             def _on_ok(self):
-                """确认删除：连目录一起删，登记与 defaultGame 由 mdtManager 收拾。
-
-                成功后本页出叠；GameSettings 收到 deleteGame 会自己出栈——
-                实例都没了，那一页已经没有可管理的对象。
-                """
-                editor = events.mdtManager.edit(self.game)
-                editor.delete()
-                if not editor.ok:
+                """确认删除：连目录一起删，登记与 defaultGame 由 mdtManager 收拾。"""
+                games = self.games or [self.game]
+                failed = False
+                for name in games:
+                    editor = events.mdtManager.edit(name)
+                    editor.delete()
+                    if not editor.ok:
+                        failed = True
+                        events.logger.warning(
+                            f"删除游戏失败: {name}: {editor.error}")
+                if failed:
                     # notFound / locked / ioError：把警示换成失败，按钮随即禁掉
                     self.warn.setStyleSheet("font-size: 14px; color: red;")
                     self.warn.setText(events.lang.get("core.wid.pages.gameManage.failed"))

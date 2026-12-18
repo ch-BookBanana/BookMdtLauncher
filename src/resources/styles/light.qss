@@ -31,7 +31,7 @@ QWidget[wid="card"] {
 }
 /* 游戏页实例卡片：比正文底色浅一档，靠描边和圆角分层 */
 QWidget[wid="gamecard"] {
-    background: rgb(245, 245, 245);   /* c1：窗口默认色 */
+    background: rgb(229, 228, 228);   /* c2：在 c1 滚动区上分层 */
     border-radius: 8px;
 }
 /* 卡片里的两行字：走 wid，不用控件级样式表（那会把规则铺给子控件） */
@@ -195,7 +195,7 @@ QLineEdit[wid="input"] {
     padding: 2px 8px;
 }
 QLineEdit[wid="input"]:focus {
-    border: 1px solid rgb(110, 65, 151);
+    border: 1px solid #f0b731;
 }
 QProgressBar[wid="progress"] {
     background: rgb(255, 255, 255);

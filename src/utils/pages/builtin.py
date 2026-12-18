@@ -109,6 +109,11 @@ registry.declare("core/download.item.actions", registrant="core.download",
                  required=("init", "title", "icon"),
                  doc="下载列表项右侧的操作按钮（下载 / 仓库信息 / 链接）")
 
+registry.declare("core/game.card.actions", registrant="core.game",
+                 fields=("init", "title", "icon"),
+                 required=("init", "title", "icon"),
+                 doc="游戏页实例卡片底部的操作按钮；init 返回控件")
+
 registry.declare("core/overlays", registrant="core",
                  fields=("init", "title"),
                  required=("init", "title"),

@@ -18,8 +18,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QStackedWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QScrollArea,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from src.utils.options.navBtn import NavBtn
 from src.utils.options.scrolls import Scroll
@@ -74,6 +74,16 @@ class GameManager(QWidget):
 
         self._build_pages()
 
+    @staticmethod
+    def _reset_page_scroll(wid):
+        for area in [wid] + wid.findChildren(QScrollArea):
+            if isinstance(area, QScrollArea):
+                area.verticalScrollBar().setValue(0)
+
+    def _switch_page(self, wid):
+        self._reset_page_scroll(wid)
+        self.pages.setCurrentWidget(wid)
+
     def _build_pages(self):
         """按 core.gameManager.pages 构建左栏与右栏。
 
@@ -89,7 +99,8 @@ class GameManager(QWidget):
             btn = NavBtn(e.title, e.get("icon"), self.left)
             self.scroll.add(btn)
             self.group.addButton(btn)
-            btn.clicked.connect(lambda _checked=False, w=wid: self.pages.setCurrentWidget(w))
+            btn.clicked.connect(
+                lambda _checked=False, w=wid: self._switch_page(w))
             self.btns.append(btn)
 
         if self.btns:
