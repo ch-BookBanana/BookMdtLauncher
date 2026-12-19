@@ -214,6 +214,7 @@
 
     "core.wid.pages.setting.launcher.general": "General",
     "core.wid.pages.setting.launcher.general.close": "On closing the window",
+    "core.wid.pages.setting.launcher.general.autoStart": "Start with Windows",
 
     "core.wid.pages.setting.launcher.java": "Global Java",
     "core.wid.pages.setting.launcher.java.select": "Select Java",

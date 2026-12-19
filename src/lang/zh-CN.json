@@ -217,6 +217,7 @@
     
     "core.wid.pages.setting.launcher.general": "通用",
     "core.wid.pages.setting.launcher.general.close": "关闭窗口时",
+    "core.wid.pages.setting.launcher.general.autoStart": "开机启动",
 
     "core.wid.pages.setting.launcher.java": "全局java",
     "core.wid.pages.setting.launcher.java.select": "选择Java",

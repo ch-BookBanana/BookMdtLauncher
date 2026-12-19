@@ -214,6 +214,7 @@
 
     "core.wid.pages.setting.launcher.general": "일반",
     "core.wid.pages.setting.launcher.general.close": "창을 닫을 때",
+    "core.wid.pages.setting.launcher.general.autoStart": "Windows 시작 시 실행",
 
     "core.wid.pages.setting.launcher.java": "전역 Java",
     "core.wid.pages.setting.launcher.java.select": "Java 선택",

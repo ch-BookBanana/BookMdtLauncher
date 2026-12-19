@@ -214,6 +214,7 @@
 
     "core.wid.pages.setting.launcher.general": "一般",
     "core.wid.pages.setting.launcher.general.close": "ウィンドウを閉じるとき",
+    "core.wid.pages.setting.launcher.general.autoStart": "Windows と同時に起動",
 
     "core.wid.pages.setting.launcher.java": "グローバルJava",
     "core.wid.pages.setting.launcher.java.select": "Javaを選択",

@@ -214,6 +214,7 @@
 
     "core.wid.pages.setting.launcher.general": "常務",
     "core.wid.pages.setting.launcher.general.close": "閉窗時",
+    "core.wid.pages.setting.launcher.general.autoStart": "開機啟動",
 
     "core.wid.pages.setting.launcher.java": "通域爪哇",
     "core.wid.pages.setting.launcher.java.select": "擇爪哇",

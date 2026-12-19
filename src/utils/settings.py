@@ -79,6 +79,7 @@ DEFAULT_SCHEMA = {
     "theme": 0,
     "maxLogNum": 50,
     "closeByTray": None,
+    "autoStart": False,
     "defaultGame": None,
     "javaPath": None,
     "github": {

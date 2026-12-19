@@ -294,6 +294,9 @@ class Setting(Page):
                 self._t1_lang.combo.activated.connect(lambda: events.lang.load(self._t1_lang.combo.currentData()) if self._t1_lang.combo.currentIndex() != -1 and not self._t1_lang.combo.currentData() == events.settings["language"] else None)
 
             def _wire_general(self):
+                self._t2_auto.set_value(bool(events.settings.get("autoStart")))
+                self._t2_auto.push.connect(self._set_autostart)
+
                 def _t2_close_fill():
                     combo = self._t2_close.combo
                     value = events.settings["closeByTray"]
@@ -313,6 +316,13 @@ class Setting(Page):
                 self._t2_close.combo.popupAboutToShow.connect(_t2_close_fill)
                 self._t2_close.combo.activated.connect(
                     lambda: _t2_close_pick(self._t2_close.combo.currentData()))
+
+            def _set_autostart(self, checked):
+                from ..autoStart import set_enabled
+                if not set_enabled(checked, events.logger):
+                    self._t2_auto.set_value(not checked)
+                    return
+                events.settings["autoStart"] = checked
 
             def _wire_java(self):
                 self._t3_add_row = self.sec_java.add_wid(QWidget(), 20)
@@ -593,6 +603,8 @@ def register():
         "core.setting.lang", title="core.wid.pages.setting.launcher.preferences.lang", build=_combo, attr="_t1_lang")
     group.get("core.setting.general").add(
         "core.setting.close", title="core.wid.pages.setting.launcher.general.close", build=_combo, attr="_t2_close")
+    group.get("core.setting.general").add(
+        "core.setting.autoStart", title="core.wid.pages.setting.launcher.general.autoStart", build=_bool, attr="_t2_auto")
     group.get("core.setting.java").add(
         "core.setting.java.select", title="core.wid.pages.setting.launcher.java.select", build=_combo, attr="_t3_select")
 
