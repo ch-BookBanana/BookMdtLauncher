@@ -67,6 +67,11 @@ DATA_DIRS = ("data/Mindustry", "data")
 
 SETTINGS_NAME = "settings.bin"
 
+# 这些文件只能写入已检查过的字节。检查后才出现、或无法解析的元数据不进包。
+_SNAPSHOT_FILES = {"bml.json"} | {
+    (folder + "/" + SETTINGS_NAME).lower() for folder in DATA_DIRS
+}
+
 # 精确匹配就剥掉的键。出处见模块开头：桌面真实 settings.bin 里的身份值。
 IDENTITY_EXACT = ("uuid", "usid", "ip", "ip-bans", "banned-names")
 # 前缀匹配就要剥的键：usid-<服务器>，后面那串（ip:port）无法穷举
@@ -139,6 +144,8 @@ class Plan:
 
     def drops(self, rel):
         low = rel.lower()
+        if low in _SNAPSHOT_FILES and low not in self._rewrites_low:
+            return True
         if low in self._drop_files:
             return True
         for prefix in self._drop_dirs:
@@ -205,8 +212,8 @@ def _plan_settings(plan, root, data_dir):
         raise SanitizeError(ERR_SETTINGS, "%s: %s" % (rel, exc))
     plan.settings.append(rel)
     plan.removed.extend((rel, key) for key in removed)
-    if new is not raw:
-        plan.set_rewrite(rel, new)
+    # 也保留无需剥键的原字节，防止打包时重读游戏刚写入的身份信息。
+    plan.set_rewrite(rel, new)
 
 
 def _plan_bml(plan, root):
@@ -242,10 +249,9 @@ def _plan_bml(plan, root):
         # 实例目录里的 icon.png 优先级更高，清空它不会丢图标
         data["icon_path"] = ""
         changed = True
-    if not changed:
-        return
-    plan.set_rewrite("BML.json", json.dumps(
-        data, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    if changed:
+        raw = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    plan.set_rewrite("BML.json", raw)
 
 
 def _follow_token():
@@ -271,16 +277,11 @@ def build_plan(root, include_data=True):
     if include_data:
         drop_files, drop_dirs, log_dirs = set(), [], []
         for data_dir in DATA_DIRS:
-            base = os.path.join(root, *data_dir.split("/"))
-            if not os.path.isdir(base):
-                continue
+            # 按路径制定规则，游戏在扫描后新建的备份和日志也不能进入包。
             for name in DROP_NAMES:
-                target = os.path.join(base, name)
-                rel = data_dir + "/" + name
-                if os.path.isdir(target):
-                    drop_dirs.append(rel.lower() + "/")
-                elif os.path.exists(target):
-                    drop_files.add(rel.lower())
+                rel = (data_dir + "/" + name).lower()
+                drop_dirs.append(rel + "/")
+                drop_files.add(rel)
             log_dirs.append(data_dir.lower() + "/")
             _plan_settings(plan, root, data_dir)
         plan._drop_files = drop_files

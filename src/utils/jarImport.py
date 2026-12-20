@@ -72,6 +72,7 @@ FORMAT_VERSION = 1
 
 # 失败码：与 mdtManager.importJar 的返回值同一套，界面按 "err.<code>" 取文案
 ERR_MISSING = "missing"        # 文件不存在 / 不是文件
+ERR_IO = "ioError"             # 磁盘空间不足或读写失败
 ERR_NOT_ZIP = "notZip"         # 打不开的压缩包（半截文件、改名过的 exe）
 ERR_NO_VERSION = "noVersion"   # 缺 version.properties，BML 认不出来
 ERR_NO_MAIN = "noMain"         # 缺 Main-Class，java -jar 起不来
@@ -522,8 +523,8 @@ def extract_package(path, target, progress=None):
     inspect_jar），这里只负责「把字节安全地放到位」。
     """
     root = os.path.realpath(target)
-    os.makedirs(root, exist_ok=True)
     try:
+        os.makedirs(root, exist_ok=True)
         with zipfile.ZipFile(path, "r") as zf:
             files = [i for i in zf.infolist() if not i.is_dir()]
             total = sum(i.file_size for i in files) or 1
@@ -562,6 +563,8 @@ def extract_package(path, target, progress=None):
                     os.utime(dest, (stamp, stamp))
                 except (OSError, OverflowError, ValueError):
                     pass
-    except (zipfile.BadZipFile, OSError, RuntimeError, ValueError):
+    except OSError:
+        return False, ERR_IO
+    except (zipfile.BadZipFile, RuntimeError, ValueError):
         return False, ERR_NOT_ZIP
     return True, None

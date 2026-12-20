@@ -63,7 +63,8 @@ import shutil
 import socket
 import threading
 from threading import Lock
-from concurrent.futures import ThreadPoolExecutor, as_completed, wait
+from concurrent.futures import ThreadPoolExecutor, wait
+from urllib.parse import urlsplit
 
 import requests
 from PySide6.QtCore import QObject, QThread, Qt, Signal
@@ -214,9 +215,10 @@ def register_task(task_id, instance):
             raise RuntimeError(f"任务 {task_id} 已在运行中，不能重复创建")
         _TASK_REGISTRY[task_id] = instance
 
-def unregister_task(task_id):
+def unregister_task(task_id, instance=None):
     with _REGISTRY_LOCK:
-        _TASK_REGISTRY.pop(task_id, None)
+        if instance is None or _TASK_REGISTRY.get(task_id) is instance:
+            _TASK_REGISTRY.pop(task_id, None)
 
 
 def _read_json(path):
@@ -256,6 +258,8 @@ def _state_from_download(d):
         except (TypeError, ValueError, AttributeError):
             pass
     urls = d.get("urls") or ([d["url"]] if d.get("url") else [])
+    if not isinstance(urls, list):
+        return None
     return {
         "total_size": total,
         "block_count": int(d.get("block_count") or len(blocks)),
@@ -382,23 +386,24 @@ class QDownloader(QObject):
         # 删除对象统一由持有方（JavaDownloadFlow）在 wait_thread 确保线程退出后执行。
         self.finished.connect(self._thread.quit, Qt.DirectConnection)
         self.cancelled.connect(self._thread.quit, Qt.DirectConnection)
-        # 摘路由表挂在「线程真的结束了」上，不挂 finished/cancelled 信号：
-        # 取消时 _run 先发 cancelled、再在 finally 里 shutdown(wait=True) 等
-        # 分片收尾，中间那段线程还活着。信号上就摘掉的话，界面会立刻收走这张
-        # 卡，而它仍在往临时目录里写 —— 用户看到的是「取消了却在下」，紧接着
-        # 重新下载同一个目标还会复用同一个 task_id。
-        self._thread.finished.connect(self._on_thread_finished)
+        # 始终等线程和分片全部退出后再释放 task_id，避免重试时两批任务写同一块。
+        self._thread.finished.connect(self._on_thread_finished, Qt.DirectConnection)
 
     def _on_thread_finished(self):
         """内部线程彻底退出：这时才把任务从路由表摘掉（见 __init__ 里的说明）。"""
         if self.task_id:
-            unregister_task(self.task_id)
+            unregister_task(self.task_id, self)
+
+    @staticmethod
+    def task_id_for(dest_path):
+        """所有入口统一用绝对路径，兼容 Windows 下混用的路径分隔符。"""
+        return hashlib.md5(os.path.abspath(dest_path).encode("utf-8")).hexdigest()
 
     def _init_task_id(self):
         """根据目标路径生成任务ID，并创建对应的临时目录结构"""
         if not self.dest_path:
             return
-        self.task_id = hashlib.md5(self.dest_path.encode()).hexdigest()
+        self.task_id = self.task_id_for(self.dest_path)
         _root = self.state_dir or TMP_PATH
         os.makedirs(_root, exist_ok=True)
         self.temp_root = os.path.join(_root, self.task_id)
@@ -418,7 +423,7 @@ class QDownloader(QObject):
         if 'dest_path' in kwargs:
             # 注销旧任务，重新初始化
             if self.task_id:
-                unregister_task(self.task_id)
+                unregister_task(self.task_id, self)
             self.dest_path = os.path.abspath(kwargs['dest_path'])
             self._init_task_id()   # 重新生成ID并注册
         if 'num_threads' in kwargs:
@@ -447,6 +452,8 @@ class QDownloader(QObject):
 
     def pause(self):
         """暂停下载（线程在安全点等待，可 resume 恢复）"""
+        if self._cancel_event.is_set():
+            return
         self._is_paused = True
         self._pause_event.clear()
         self.paused_changed.emit(True)
@@ -525,10 +532,10 @@ class QDownloader(QObject):
             self._cleanup(keep_state=False)
         # 线程没停下来就先别从路由表里摘：摘了界面上这张卡会直接消失，而它
         # 仍在往同一个 task_id 的临时目录里写块。紧接着重下一次同一个目标会
-        # 复用这个 id，两批数据就写进同一批分块文件了。等它自己收尾时 _run
-        # 的 finally 会摘。
+        # 复用这个 id，两批数据就写进同一批分块文件了。运行中的任务由
+        # _on_thread_finished 注销，这里也处理尚未启动的任务。
         if not self._thread.isRunning():
-            unregister_task(self.task_id)
+            unregister_task(self.task_id, self)
         return stopped
 
     def _mark_cancelled(self):
@@ -668,6 +675,7 @@ class QDownloader(QObject):
                 "url": self.url,
                 "urls": self.urls,
                 "dest_path": self.dest_path,
+                "title": self.title,
                 "total_size": self.total_size,
                 "block_count": self.block_count,
                 "block_size": self.block_size,
@@ -767,6 +775,7 @@ class QDownloader(QObject):
         if self._is_running:
             return
         self._is_running = True
+        success = False
         self.started.emit()
 
         try:
@@ -787,15 +796,12 @@ class QDownloader(QObject):
                 self.url = self.urls[0]
             if not self.url:
                 self.error.emit("未设置下载链接")
-                self.finished.emit(False)
                 return
 
             # 准备下载（获取文件大小，检查断点支持）
-            if not self._prepare():
-                self.finished.emit(False)
+            if self._is_cancelled or not self._prepare():
                 return
             if self._is_cancelled:
-                self.cancelled.emit()
                 return
 
             # 总大小一确定就立刻广播一次：块还没开始下时界面也知道文件多大，
@@ -813,12 +819,13 @@ class QDownloader(QObject):
             # 构建待下载块列表
             pending = [i for i in range(self.block_count) if i not in self.completed_blocks]
             if not pending:
-                self._merge_files()
-                self._cleanup(keep_state=False)
-                self.finished.emit(True)
+                if not self._is_cancelled:
+                    self._merge_files()
+                    self._cleanup(keep_state=False)
+                    success = True
                 return
 
-            # 多线程执行（不用 with：__exit__ 会 shutdown(wait=True)，取消时会被网络超时阻塞）
+            # 失败或取消时先打断其它分片，再等待它们全部退出。
             executor = ThreadPoolExecutor(max_workers=self.num_threads)
             try:
                 futures = {executor.submit(self._download_block, sess, idx): idx for idx in pending}
@@ -828,10 +835,7 @@ class QDownloader(QObject):
                 # 同时节流写 download.json，供界面展示与下次续传
                 while pending_futures:
                     if self._is_cancelled:
-                        # 先通知界面，再在下面 finally 里等分片收尾 —— 顺序不能反，
-                        # 否则界面要等 worker 退出（最坏是读超时）才有反应。
-                        self.cancelled.emit()
-                        break
+                        return
                     done_set, pending_futures = wait(pending_futures, timeout=1.0)
                     self._watch_tick += 1
                     self._emit_progress()
@@ -851,36 +855,28 @@ class QDownloader(QObject):
                                         self._block_bytes[idx] = self._block_size_of(idx)
                                     self._save_state_if_needed()
                             else:
-                                if self._is_cancelled:
-                                    self.cancelled.emit()
-                                else:
+                                if not self._is_cancelled:
                                     self.error.emit(f"块 {idx} 下载失败（重试耗尽）")
-                                    self.finished.emit(False)
                                 return
                         except Exception as e:
-                            self.error.emit(str(e))
-                            self.finished.emit(False)
+                            if not self._is_cancelled:
+                                self.error.emit(str(e))
                             return
             finally:
-                # 取消时 wait=True：本线程退出必须等于「分片都停了」，因为
-                # cancel() 正是靠 _thread.wait() 判断能不能清理临时目录。
-                # wait=False 的话它一看到本线程退出就去删目录，而分片仍在往
-                # 里头写 —— 已取消的下载反而会留下删不干净的临时文件。
-                # 分片线程阻塞在 recv 上时无法被外部唤醒（socket.close() 不会
-                # 中断阻塞读），所以这里的等待上界是读超时；等不及则由
-                # cancel() 的 timeout 判超时、保留临时文件供下次续传。
-                executor.shutdown(wait=self._is_cancelled,
-                                  cancel_futures=True)
+                if len(self.completed_blocks) < self.block_count:
+                    self._cancel_event.set()
+                    self._pause_event.set()
+                    self._interrupt_inflight()
+                executor.shutdown(wait=True, cancel_futures=True)
 
             # 完成所有块（暂停只作用于块下载阶段，合并阶段不再阻塞，避免静默结束）
             if not self._is_cancelled:
                 self._merge_files()
                 self._cleanup(keep_state=False)
-                self.finished.emit(True)
+                success = True
 
         except Exception as e:
             self.error.emit(str(e))
-            self.finished.emit(False)
         finally:
             self._is_running = False
             if self._user_cancelled:
@@ -888,8 +884,15 @@ class QDownloader(QObject):
                 # 网络读上）。那时 cancel() 已经跳过清理，留下的临时目录只有
                 # 这里能收 —— 不收的话它会以「待续传」的样子一直躺在列表里。
                 # 退出时的停机不算（_user_cancelled=False），状态要留着续传。
-                self._cleanup(keep_state=False)
-            unregister_task(self.task_id)
+                try:
+                    self._cleanup(keep_state=False)
+                except OSError as e:
+                    self.error.emit(str(e))
+            # 最后一块返回时也可能恰好收到取消。所有出口只发一次结束信号，驱动 QThread.quit。
+            if self._is_cancelled and not success:
+                self.cancelled.emit()
+            else:
+                self.finished.emit(success)
 
     def _prepare(self):
         """
@@ -906,6 +909,8 @@ class QDownloader(QObject):
             if self.proxy:
                 sess.proxies.update({"http": self.proxy, "https": self.proxy})
 
+            sess.headers.update(self.headers)
+            sess.headers["Accept-Encoding"] = "identity"
             # 探测只发一次请求（旧逻辑 HEAD + 二次 GET 确认最坏要 3 次往返，
             # 高延迟线路下就是“开始下载后十几秒进度不动”的主因）
             supports_range = False
@@ -961,27 +966,24 @@ class QDownloader(QObject):
         return end - start + 1
 
     def _load_state(self):
-        """
-        从状态文件恢复已下载块（校验块文件完整性）。
-        状态记录为完成但临时文件缺失/不完整的块会被移除，重新下载；
-        完整的块保留临时文件，供后续合并使用（合并时统一消费并删除）。
-        """
-        if not os.path.exists(self.state_file):
-            return
-        try:
-            with open(self.state_file, 'r') as f:
-                data = json.load(f)
-            if data.get('total_size') == self.total_size:
-                self.completed_blocks = set(data.get('completed_blocks', []))
-                # 仅保留临时文件完整可用的块，其余重新下载
-                valid = set()
-                for idx in self.completed_blocks:
-                    tmp = os.path.join(self.temp_dir, f"block_{idx}.tmp")
-                    if os.path.isfile(tmp) and os.path.getsize(tmp) >= self._block_size_of(idx):
-                        valid.add(idx)
-                self.completed_blocks = valid
-        except Exception:
-            pass
+        """断点只适用于同一个资源和分块方式，以磁盘上的实际字节为准。"""
+        # download.json 每隔几秒更新，state.json 每 10 块才有一次。
+        data = (_read_json(os.path.join(self.temp_dir, "download.json"))
+                or _read_json(self.state_file) or {})
+        compatible = (data.get("total_size") == self.total_size
+                      and data.get("block_size") == self.block_size
+                      and data.get("url") == self.url)
+        self.completed_blocks.clear()
+        for idx in range(self.block_count):
+            tmp = os.path.join(self.temp_dir, f"block_{idx}.tmp")
+            if not os.path.isfile(tmp):
+                continue
+            size = os.path.getsize(tmp)
+            expected = self._block_size_of(idx)
+            if not compatible or size > expected:
+                os.remove(tmp)
+            elif size == expected:
+                self.completed_blocks.add(idx)
 
     def _save_state(self):
         """保存当前进度到状态文件"""
@@ -995,7 +997,7 @@ class QDownloader(QObject):
             'title': self.title or ''
         }
         try:
-            with open(self.state_file, 'w') as f:
+            with open(self.state_file, 'w', encoding='utf-8') as f:
                 json.dump(data, f)
         except Exception:
             pass
@@ -1020,24 +1022,20 @@ class QDownloader(QObject):
         end = min(start + self.block_size - 1, self.total_size - 1)
         tmp_path = os.path.join(self.temp_dir, f"block_{block_idx}.tmp")
 
-        # 检查已下载部分
-        if os.path.exists(tmp_path):
-            cur = os.path.getsize(tmp_path)
-            expected = end - start + 1
-            if cur >= expected:
-                return True
-            resume_from = start + cur
-            mode = 'ab'
-        else:
-            cur = 0
-            resume_from = start
-            mode = 'wb'
-
+        total_block = end - start + 1
         for attempt in range(max_retries):
-            if self._is_cancelled or _ABORT_EVENT.is_set():
-                return False
-            # 暂停时阻塞等待（resume 或 cancel 时唤醒），不返回失败
             self._pause_event.wait()
+            if self._cancel_event.is_set() or _ABORT_EVENT.is_set():
+                return False
+            # 断流后文件可能已增长。每次请求都从盘上重新计算 Range 和写入方式，
+            # 避免对原先不存在的块继续用 wb，截断第一次请求已写好的前缀。
+            cur = os.path.getsize(tmp_path) if os.path.isfile(tmp_path) else 0
+            if cur == total_block:
+                return True
+            if cur > total_block:
+                cur = 0
+            resume_from = start + cur
+            mode = 'ab' if cur else 'wb'
 
             # stream=True 的响应必须显式 close 才会把连接还给连接池；中途放弃
             # （取消 / 断流重试 / raise_for_status 失败）时 iter_content 不会读到
@@ -1048,11 +1046,18 @@ class QDownloader(QObject):
             try:
                 local_headers = self.headers.copy()
                 local_headers['Range'] = f'bytes={resume_from}-{end}'
+                local_headers['Accept-Encoding'] = 'identity'
                 resp = _ssl_retry_request(session, "get", self.url,
                                           headers=local_headers, stream=True, timeout=60)
                 resp.raise_for_status()
 
-                total_block = end - start + 1
+                expected_range = f"bytes {resume_from}-{end}/{self.total_size}"
+                if resp.status_code == 206:
+                    if resp.headers.get("content-range", "").strip().lower() != expected_range:
+                        raise ValueError(f"块 {block_idx} 的 Content-Range 与请求不符")
+                elif not (resp.status_code == 200 and resume_from == 0
+                          and end + 1 == self.total_size):
+                    raise ValueError(f"块 {block_idx} 的 Range 请求未被正确响应")
                 with self._lock:
                     self._active_responses[block_idx] = resp
                 downloaded = cur
@@ -1061,9 +1066,11 @@ class QDownloader(QObject):
                         for chunk in resp.iter_content(chunk_size=8192):
                             # 暂停时阻塞等待（线程不退出，resume 后继续）
                             self._pause_event.wait()
-                            if self._is_cancelled or _ABORT_EVENT.is_set():
+                            if self._cancel_event.is_set() or _ABORT_EVENT.is_set():
                                 return False
                             if chunk:
+                                if downloaded + len(chunk) > total_block:
+                                    raise ValueError(f"块 {block_idx} 超过预期长度")
                                 f.write(chunk)
                                 downloaded += len(chunk)
                                 # 实时记录本块已下载字节（供主下载线程汇总总进度）
@@ -1094,13 +1101,10 @@ class QDownloader(QObject):
 
             except (requests.exceptions.Timeout,
                     requests.exceptions.ConnectionError,
-                    requests.exceptions.ChunkedEncodingError) as e:
+                    requests.exceptions.ChunkedEncodingError):
                 # 网络抖动/断流：指数退避重试，并从断点位置继续
                 if attempt < max_retries - 1:
                     _interruptible_sleep(2 ** attempt, self._cancel_event)
-                    if os.path.exists(tmp_path):
-                        cur = os.path.getsize(tmp_path)
-                        resume_from = start + cur
                     continue
                 else:
                     raise  # 最后一次失败，抛出异常
@@ -1128,7 +1132,7 @@ class QDownloader(QObject):
         for i in range(self.block_count):
             tmp = os.path.join(self.temp_dir, f"block_{i}.tmp")
             expected = self._block_size_of(i)
-            if not os.path.isfile(tmp) or os.path.getsize(tmp) < expected:
+            if not os.path.isfile(tmp) or os.path.getsize(tmp) != expected:
                 raise RuntimeError(f"块 {i} 不完整或缺失（预期 {expected} 字节），无法合并")
 
         self._save_state()
@@ -1252,13 +1256,16 @@ class QDownloader(QObject):
         return pending
 
     @classmethod
-    def continue_task(cls, task_id, headers=None, num_threads=4, proxy=None):
+    def continue_task(cls, task_id, headers=None, num_threads=4, proxy=None, *, auto_start=True):
         """
-        强制接管一个未完成的任务（忽略当前运行状态检查）。
+        恢复一个未完成的任务。
         如果任务已在路由表中，抛出 RuntimeError。
         如果状态文件不存在，抛出 FileNotFoundError。
-        返回一个新的 QDownloader 实例（已自动 start）。
+        返回一个新的 QDownloader 实例，默认自动启动。传 auto_start=False 可以先连接信号。
         """
+        if (not isinstance(task_id, str) or len(task_id) != 32
+                or any(c not in "0123456789abcdef" for c in task_id)):
+            raise ValueError("任务 ID 无效")
         if get_active_task(task_id):
             raise RuntimeError(f"任务 {task_id} 已在运行中，无法重复接管")
 
@@ -1269,43 +1276,42 @@ class QDownloader(QObject):
         if os.path.isfile(os.path.join(temp_root, CANCELLED_FLAG)):
             shutil.rmtree(temp_root, ignore_errors=True)
             raise FileNotFoundError(f"任务 {task_id} 已被取消")
-        if os.path.exists(state_file):
-            with open(state_file, 'r') as f:
-                state = json.load(f)
-        else:
-            # 只有 download.json 也能续：块文件都还在盘上，_download_block 会从
-            # 每个块已有的字节接着写（ab 模式），不必从头再来。
-            state = _state_from_download(_read_json(os.path.join(temp_root, "download.json")))
-            if not state:
-                raise FileNotFoundError(f"未找到任务 {task_id} 的状态文件")
+        # 两份记录都按 UTF-8 读取。只有 download.json 时仍可恢复未写入 state.json 的块。
+        snapshot = _read_json(os.path.join(temp_root, "download.json")) or {}
+        state = _read_json(state_file) or _state_from_download(snapshot)
+        if not state:
+            raise FileNotFoundError(f"未找到任务 {task_id} 的状态文件")
 
-        # 优先读取 download.json 的多源列表（含竞速结果），否则退回单源 url
-        urls = None
-        try:
-            with open(os.path.join(temp_root, "download.json"), 'r', encoding='utf-8') as df:
-                djson = json.load(df)
-            urls = djson.get('urls') or None
-        except Exception:
-            urls = None
-        if not urls:
-            urls = [state['url']]
-
+        # 在注册任务前检查断点，避免错误目标或无效链接留下永远不会启动的任务。
+        dest = state.get("dest_path")
+        if not isinstance(dest, str) or not dest or cls.task_id_for(dest) != task_id:
+            raise ValueError("续传记录中的目标路径与任务 ID 不符")
+        urls = snapshot.get("urls") or state.get("urls") or [state.get("url")]
+        if not isinstance(urls, list):
+            raise ValueError("续传记录中的下载源列表无效")
+        for url in urls:
+            parsed = urlsplit(url) if isinstance(url, str) else None
+            if not parsed or parsed.scheme not in ("http", "https") or not parsed.hostname:
+                raise ValueError("续传记录中的下载链接无效")
+        block_size = state.get("block_size")
+        if type(block_size) is not int or block_size <= 0:
+            raise ValueError("续传记录中的分块大小无效")
         # 创建新实例（多源续传同样在子线程中竞速选优），自动注册
         downloader = cls(
             urls=urls,
-            dest_path=state['dest_path'],
+            dest_path=dest,
             num_threads=num_threads,
             headers=headers or {},
             proxy=proxy,
             title=state.get('title', '') or ''
         )
-        # 强制覆盖已完成块
-        downloader.completed_blocks = set(state.get('completed_blocks', []))
-        downloader.total_size = state['total_size']
-        downloader.block_count = state['block_count']
-        downloader.block_size = state['block_size']
-        # 启动
-        downloader.start()
+        # _prepare 会从 chunk_size 重新计算块边界，必须恢复原始字节大小；
+        # 完成情况由 _load_state 在探测远端后按实际块文件重建。
+        downloader.chunk_size = downloader.block_size = block_size
+        downloader.total_size = state.get('total_size', 0)
+        downloader.block_count = state.get('block_count', 0)
+        if auto_start:
+            downloader.start()
         return downloader
 
     @classmethod

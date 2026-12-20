@@ -8,6 +8,7 @@
 import logging
 import os
 import shutil
+import tempfile
 import zipfile
 from difflib import SequenceMatcher
 
@@ -110,7 +111,9 @@ def list_mods(game):
 
 def set_enabled_many(game, names, enabled):
     """一次写回多个模组的启用状态。"""
-    settings = mdtManager.getSettings(game)
+    settings = mdtManager.getSettings(game, for_update=True)
+    if settings is None:
+        return False
     enabled = bool(enabled)
     for name in names:
         settings[f"mod-{name}-enabled"] = enabled
@@ -177,19 +180,50 @@ def delete_mods(game, mods):
     """删除模组文件，并清掉对应的 mod-* 设置。"""
     if not game:
         return False
+    # 先确认能读取完整设置，避免删掉文件后才发现不能清理设置。
+    settings = mdtManager.getSettings(game, for_update=True)
+    if settings is None:
+        return False
+    mods = tuple(mods)
+    if not mods:
+        return True
+    # 先在同盘隔离选中的文件。全部移走且设置保存成功后，才真正删除。
+    folder = os.path.normcase(os.path.abspath(_mods_dir(game)))
     for mod in mods:
-        try:
-            if os.path.isdir(mod.path):
-                shutil.rmtree(mod.path)
-            else:
-                os.remove(mod.path)
-        except OSError as exc:
-            _log.warning("删除模组 %s 失败: %r", mod.file_name, exc)
+        if os.path.normcase(os.path.dirname(os.path.abspath(mod.path))) != folder:
             return False
-    settings = mdtManager.getSettings(game)
-    for mod in mods:
         for key in (f"mod-{mod.name}-enabled", f"mod-{mod.name}-failed",
                     f"mod-{mod.name}-repo"):
             settings.pop(key, None)
-    return mdtManager.setSettings(game, settings)
+
+    staged = []
+    staging = None
+    committed = False
+    try:
+        staging = tempfile.mkdtemp(prefix=".bml-delete-", dir=os.path.dirname(folder))
+        for mod in mods:
+            dest = os.path.join(staging, os.path.basename(mod.path))
+            os.rename(mod.path, dest)
+            staged.append((mod.path, dest))
+        committed = mdtManager.setSettings(game, settings)
+        return committed
+    except OSError as exc:
+        _log.warning("删除模组失败: %r", exc)
+        return False
+    finally:
+        if not committed:
+            for original, dest in reversed(staged):
+                try:
+                    os.rename(dest, original)
+                except OSError as exc:
+                    # 还原失败时保留暂存文件，尤其不能覆盖同名新文件。
+                    _log.error("恢复 %s 失败，原文件保留在 %s: %r", original, dest, exc)
+        if staging:
+            try:
+                if committed:
+                    shutil.rmtree(staging)
+                else:
+                    os.rmdir(staging)  # 只移除空目录
+            except OSError as exc:
+                _log.warning("模组暂存目录保留在 %s: %r", staging, exc)
 

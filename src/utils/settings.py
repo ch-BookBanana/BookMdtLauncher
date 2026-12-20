@@ -317,10 +317,11 @@ class Settings(MutableMapping):
     def __getitem__(self, key):
         if key == CORE:
             return self.core
-        if key in self.data:
-            return self.data[key]
+        # 与写入、删除保持一致。同名插件仍然可以通过 bucket(id) 访问。
         if key in self.schema:
             return self.core[key]
+        if key in self.data:
+            return self.data[key]
         raise KeyError(key)
 
     def __setitem__(self, key, value):
@@ -335,10 +336,10 @@ class Settings(MutableMapping):
     def __delitem__(self, key):
         if key == CORE:
             raise KeyError(f"删不掉 {CORE!r}：宿主设置桶不能整桶删")
-        if key in self.data:
-            del self.data[key]
-        elif key in self.schema:
+        if key in self.schema:
             del self.core[key]
+        elif key in self.data:
+            del self.data[key]
         else:
             raise KeyError(key)
 
@@ -475,6 +476,20 @@ class Settings(MutableMapping):
 
     # ── 合并（schema 驱动）──
 
+    @staticmethod
+    def _merge_groups(groups, saved):
+        """分组名由用户决定。保留空组、成员顺序和未损坏的成员。"""
+        issues = []
+        for group, members in saved.items():
+            if not isinstance(members, list):
+                issues.append(f"gameList.{group}: list -> {type(members).__name__}")
+                continue
+            names = [name for name in members if isinstance(name, str) and name.strip()]
+            if len(names) != len(members):
+                issues.append(f"gameList.{group}: invalid instance name")
+            groups[group] = names
+        return issues
+
     @classmethod
     def _merge(cls, default, file_settings, path=""):
         """把文件里的设置合并进默认设置（就地），返回被拒绝的键说明列表。
@@ -499,10 +514,12 @@ class Settings(MutableMapping):
                 continue
             cur = default[key]
             if isinstance(cur, dict):
-                if isinstance(value, dict):
-                    issues += cls._merge(cur, value, f"{path}{key}.")
-                else:
+                if not isinstance(value, dict):
                     issues.append(f"{path}{key}: object -> {type(value).__name__}")
+                elif not path and key == "gameList":
+                    issues += cls._merge_groups(cur, value)
+                else:
+                    issues += cls._merge(cur, value, f"{path}{key}.")
             elif cls._accepts_value(cur, value):
                 default[key] = value
             else:

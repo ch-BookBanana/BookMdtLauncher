@@ -295,7 +295,7 @@ class Plugin:
 
             self.every(1000, self._tick)        # 每秒 tick 一次
         """
-        from ..utils.QThTimer import QThTimer
+        from ..utils.qthtimer import QThTimer
         timer = QThTimer(interval, owner=self.id)
         timer.timeout.connect(callback)
         if immediate:
@@ -310,7 +310,7 @@ class Plugin:
         job 里可以轮询 `timer.cancel_event.is_set()` 及时收手；返回值就是那个
         QThTimer（setInterval / stop / cancel 都在它上面）。
         """
-        from ..utils.QThTimer import QThTimer
+        from ..utils.qthtimer import QThTimer
         timer = QThTimer.task(interval, job, events=events,
                               result_callback=result_callback, owner=self.id)
         self._timers.append(timer)

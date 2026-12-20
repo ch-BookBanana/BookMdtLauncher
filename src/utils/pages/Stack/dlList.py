@@ -30,17 +30,19 @@ import os
 import shutil
 import time
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QProgressBar, QPushButton,
                                QVBoxLayout, QWidget)
 
 from ... import javaDownload
 from src.utils.events import events
+from src.utils.gameDownload import continue_pending
+from src.utils.settings import atomic_write_json
 from src.utils.options.scrolls import Scroll
 from src.utils.QDownloader import QDownloader
 from src.utils.qthtimer import QThTimer
-from src.utils.registry import Box, registry
+from src.utils.registry import registry
 from src.utils.utils import mdt_dir_of_dest, mdt_rmtree, t
 
 
@@ -206,23 +208,7 @@ class DlListPage(QWidget):
 
     def _continue_task(self, task_id):
         try:
-            dl = QDownloader.continue_task(task_id)
-            # 用户主动续传：清除 downloading.json 中的暂停状态（恢复下载）
-            try:
-                dest = getattr(dl, "dest_path", "") or ""
-                mdir = mdt_dir_of_dest(dest)
-                if mdir:
-                    dfile = os.path.join(mdir, "downloading.json")
-                    if os.path.isfile(dfile):
-                        with open(dfile, "r", encoding="utf-8") as f:
-                            info = json.load(f)
-                        if info.get("paused"):
-                            info["paused"] = False
-                            info["updated_at"] = int(time.time())
-                            with open(dfile, "w", encoding="utf-8") as f:
-                                json.dump(info, f, ensure_ascii=False, separators=(",", ":"))
-            except Exception:
-                pass
+            continue_pending(events, task_id)
         except Exception as e:
             events.logger.error(t(events.lang.get("core.log.error.dlResumeFailed"), task_id, e))
 
@@ -444,15 +430,13 @@ class DlListPage(QWidget):
                 return
             dfile = os.path.join(mdir, "downloading.json")
             try:
-                info = {}
-                if os.path.isfile(dfile):
-                    with open(dfile, "r", encoding="utf-8") as f:
-                        info = json.load(f)
+                if not os.path.isfile(dfile):
+                    return
+                with open(dfile, "r", encoding="utf-8") as f:
+                    info = json.load(f)
                 info["paused"] = bool(paused)
                 info["updated_at"] = int(time.time())
-                os.makedirs(os.path.dirname(dfile), exist_ok=True)
-                with open(dfile, "w", encoding="utf-8") as f:
-                    json.dump(info, f, ensure_ascii=False, separators=(",", ":"))
+                atomic_write_json(dfile, info)
                 _state = events.lang.get("core.log.info.javaPausedState" if paused else "core.log.info.javaResumedState")
                 events.logger.info(t(events.lang.get("core.log.info.dlMdtPausedState"),
                                         _state,

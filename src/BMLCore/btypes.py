@@ -32,6 +32,7 @@ class BTypes:
     """全局类型库：名字 → 类（所有 BType 子类都在这里）。"""
 
     _types = {}
+    _owned = {}          # 插件 id → 登记的类型名，类型名的前缀可以和插件 id 不同
 
     @classmethod
     def new(cls, name):
@@ -54,8 +55,15 @@ class BTypes:
             except Exception:
                 del cls._types[name]
                 raise
+            # 同一插件的后续类型可以立即引用它。加载失败时撤销本次登记。
+            if in_session():
+                _SESSION["types"].add(name)
+            elif _current_owner() != "core":
+                cls._owned.setdefault(_current_owner(), set()).add(name)
             return klass
         return deco
+
+    add = new  # 插件文档中使用的名称
 
     @classmethod
     def get(cls, name):
@@ -206,7 +214,8 @@ def begin(owner):
     if _SESSION is not None:
         raise RuntimeError(
             f"已经在加载会话里（{_SESSION['owner']!r}），不能嵌套")
-    _SESSION = {"owner": str(owner), "token": object(), "ops": [], "staged": {}}
+    _SESSION = {"owner": str(owner), "token": object(), "ops": [], "staged": {},
+                "types": set()}
     return _SESSION["token"]
 
 
@@ -228,14 +237,19 @@ def commit(token=None, *, force=False):
         for op in s["ops"]:
             point = op["point"]
             if op["op"] == "remove":
-                point.remove(op["key"], owner=op["owner"])
+                # remove() 会再次入队，提交时直接应用删除。
+                point._remove_now(op["key"], op["owner"])
             elif op["op"] == "add":
                 if point._top(op["key"]) is None:
                     point._push(op["key"], op["owner"], op["inst"])
             else:  # set
                 point._push(op["key"], op["owner"], op["inst"])
-    finally:
-        _SESSION = None
+    except BaseException:
+        abort(token, force=force)
+        raise
+    if s["types"]:
+        BTypes._owned.setdefault(s["owner"], set()).update(s["types"])
+    _SESSION = None
     return True
 
 
@@ -244,6 +258,8 @@ def abort(token=None, *, force=False):
     global _SESSION
     if not _end_session(token, force):
         return False
+    for name in _SESSION["types"]:
+        BTypes._types.pop(name, None)
     _SESSION = None
     return True
 
@@ -405,12 +421,16 @@ class BPoint(BType):
         if in_session():
             _stage({"op": "remove", "point": self, "key": key, "owner": owner})
             return None
+        return self._remove_now(key, owner)
+
+    def _remove_now(self, key, owner):
         layers = self._layers.get(key, [])
         kept = [l for l in layers if l["by"] != owner]
         if kept:
             self._layers[key] = kept
         else:
             self._layers.pop(key, None)
+            self._built.pop(key, None)
         if len(kept) != len(layers):
             self._notify(key)
         return None
@@ -539,6 +559,7 @@ class BSignal(BType):
     def disconnect(self, callback=None):
         if callback is None:
             self._holder.changed.disconnect()
+            _SUBS[:] = [sub for sub in _SUBS if sub[1] is not self._target]
         else:
             _silent_disconnect(self._target, callback)
 
@@ -877,6 +898,8 @@ def unload(owner):
 
     for host_point in list(_OWNER_POINTS.values()):
         _unload_deep(host_point, owner, removed)
+    for name in BTypes._owned.pop(owner, ()):
+        BTypes._types.pop(name, None)
     return removed
 
 
@@ -936,6 +959,10 @@ def _connect_silent(target, callback, silent=False, owner=None):
 
     silent=False（默认）保持 Qt 的原行为，方便调试时看到真错误。
     """
+    # 装饰器解析出的 BSignal 自身也会调用这里。直接使用底层连接口，
+    # 同一连接只记一次，避免卸载时重复断开。宿主事件仍由其总线转发。
+    if isinstance(target, BSignal) and not isinstance(target, BEventSignal):
+        target = target._target
     if not silent:
         target.connect(callback)
         _track(owner, target, callback)

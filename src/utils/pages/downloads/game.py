@@ -15,40 +15,15 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """
 
-import copy, hashlib, json, os, re, time, webbrowser
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QIcon, QPixmap, QTextOption
 from src.BMLCore import registrar
-from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QSizePolicy, QStackedWidget, QTextBrowser, QVBoxLayout,
-    QWidget
-)
-
 from ...events import events
-from ...QDownloader import QDownloader
-from ...mdtManager import mdtManager
-from ...qthtimer import QThTimer
-from ...options.scrolls import Scroll
 from ...options.tabBar import TabBar
 from ...path_utils import getPath
-from ...utils import _apply_md_image, change_color, md_to_html, t
-from ...resources import (ACT_EYE, ACT_EYE_OFF, ACT_TIPS, BTN_DOWNLOAD,
-                          FILE_GENERIC, ICON_MDT, ICON_MDTARC, ICON_MDTX,
-                          NAV_LINK, NAV_MENU, TBT_CLOSE)
+from ...resources import BTN_DOWNLOAD, NAV_LINK, NAV_MENU
 from ...registry import Box, registry
-
-# 条目 key → 那一项的界面参数（原先写在登记里，现在归本文件自己拿）
-
-
-
-_ACTIVE_DOWNLOADS = []
-
-
-
-
 
 
 @registrar("core/download.item.actions").add("download", title="core.wid.pages.download.item.download", icon=BTN_DOWNLOAD)
@@ -132,7 +107,6 @@ class Game(QWidget):
             super().__init__()
             self.parent = parent
             self.init_wid()
-            self.btns_[0].click()
 
         def init_wid(self):
             self.layout = QVBoxLayout(self)
@@ -147,9 +121,9 @@ class Game(QWidget):
             self.pages_ = []
             self.btns_ = []
 
-            # 下载源从注册表取：本模块的 register() 登记一次（由 builtin.py 调）。
+            # 每个源在自己的模块中登记，允许插件添加或移除来源。
             for e in registry.entries("core.download.sources"):
-                page = self.add_page(e, color=_FIELDS.get(e.key.replace("/", "."), {}).get("color", True))
+                page = self.add_page(e, color=getattr(e.init, "tint_icon", True))
                 registry.bind("core.download.sources", e.key, main=page, btn=page.btn)
 
         def add_page(self, entry, color=True):
@@ -165,9 +139,5 @@ class Game(QWidget):
                 btn.click()
             return page_
 
-        # 下载界面游戏本体模板
-
-
 # 三个源在 sources/ 下（Template 在 sources/_init.py），import 即登记
-from .sources._init import _FIELDS, unpack_box
-from .sources import mindustryarc, mindustryx, origin    # noqa: F401,E402
+from .sources._init import unpack_box

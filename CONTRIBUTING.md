@@ -39,6 +39,7 @@ BookMDTLauncher/
         ├── javaManager.py      # L1：本地 Java 发现与校验（PATH / 常见目录 / 注册表）
         ├── javaDownload.py     # L1：Java 自动下载 / 解压（国内镜像多源竞速）
         ├── QDownloader.py      # L1：多线程断点续传下载器
+        ├── gameDownload.py     # 游戏任务的创建、恢复、校验与实例元数据写入
         ├── qthtimer.py         # L1：跨线程定时器框架
         ├── pluginLoader.py     # L2：插件发现 / 加载 / 卸载 / 失败停用
         ├── pluginSettings.py   # L2：插件设置命名空间视图
@@ -56,7 +57,7 @@ BookMDTLauncher/
         ├── on_start/           # 启动期流程编排
         │   ├── startup.py      # 注册入口
         │   ├── java.py         # Java 检测 / 下载 / 解压流程
-        │   └── game.py         # 游戏下载续传与完成回调
+        │   └── game.py         # 启动时查找未完成的游戏任务
         └── pages/              # 页面层（三栏框架：Leftw / Mainw / Rightw / Page）
             ├── _init.py        # 页面基类、三栏容器、open_overlay
             ├── builtin.py      # 内置扩展点契约声明 + 各页面 register() 调用
@@ -65,15 +66,37 @@ BookMDTLauncher/
             ├── game.py         # 游戏页（占位）
             ├── setting.py      # 设置页：Setting（左栏 Left、右栏 Main）及其子页 Launcher
             ├── downloads/
-            │   └── game.py     # 各下载源的游戏列表
-            ├── fOverlay/       # 叠加层（盖在窗口上、带遮罩居中）
+            │   ├── game.py     # 从注册表构建下载来源页签
+            │   └── sources/    # 下载源模板与各仓库的版本分类规则
+            ├── Modal/          # 叠加层（盖在窗口上、带遮罩居中）
             │   ├── _init.py    # 叠加层容器
             │   └── githubSetting.py  # GitHub 设置页
-            └── fStack/         # 浮层栈（整页导航，一页压一页）
+            └── Stack/          # 浮层栈（整页导航，一页压一页）
                 ├── _init.py    # 浮层栈容器
                 ├── dlList.py   # 下载列表
                 └── gameManager.py  # 游戏管理
 ```
+
+## 离线回归测试
+
+在项目根目录用 Python 3.13 运行。下面的命令适用于 Windows cmd，建议使用 python.org 的解释器创建独立环境。
+
+```cmd
+python -m venv .venv
+.venv\Scripts\python -m pip install PySide6-Essentials requests markdown hjson
+.venv\Scripts\python -X utf8 -B -m unittest discover -s tests -v
+```
+
+依赖安装完成后，测试使用项目内的临时目录和模拟 HTTP 响应。分片写入、Qt 下载线程、实例包读写和设置迁移实际执行，不需要 GitHub Token 或游戏存档。
+
+## 扩展下载来源
+
+1. 在 `src/utils/pages/downloads/sources/` 新增模块。参照 `origin.py`，继承 `Template`，使用 `@registrar("core/download.sources").add("来源名")` 注册。内置模块在同目录 `__init__.py` 中按显示顺序导入。
+2. 设置 `title_key`、`iconPath`、`releaseRepo` 和独立的 `cache_name`。实现 `classify(release)` 返回包含 `class`、`name`、`time`、`gameLinear` 和 `assets` 的字典。没有可展示的版本时可以让 `class` 为 `None`。通过 `_on_data_changed()` 更新列表。
+3. 默认增量查询取 50 条，可在类上覆盖 `page_size`。全量查询每页 100 条，遇到短页即停止，最多 10 页。`cache_categories = {"alpha"}` 可以只缓存指定分类，其他分类仍在本次查询中展示。`fetch_intro = False` 可关闭仓库介绍请求。
+4. `release_assets()` 和 `client_url()` 负责整理 GitHub 附件和选择桌面 JAR。特殊命名规则可以在子类覆盖。三个下载入口共用 `src/utils/gameDownload.py`，来源页面无需保存下载线程或自行清除 `downloading.json`。
+
+插件通过 `registry.set` 覆盖已有条目时要提供全部必填字段。修改自己已登记的部分字段可用 `registry.update`。插件的设置桶通过 `settings.bucket(id)` 读取，宿主同名键仍通过 `settings[key]` 访问。
 
 ## 构建
 

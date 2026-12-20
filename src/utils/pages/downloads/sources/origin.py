@@ -1,9 +1,15 @@
 # -*- coding: utf-8 -*-
 """Origin 下载源（登记在 core/download.sources）。"""
 
+import os
+import re
+
+from PySide6.QtGui import QPixmap
+
+from src.utils.resources import ICON_MDT
 from src.BMLCore import registrar
-from src.utils.pages.downloads.sources._init import *   # noqa: F401,F403
-from src.utils.pages.downloads.sources._init import Template
+from src.utils.path_utils import getPath
+from ._init import Template
 
 
 @registrar("core/download.sources").add("origin")
@@ -15,7 +21,6 @@ class Origin(Template):
     cache_name  = ".origin.json"
 
     def __init__(self, parent=None, text=None, icon=None):
-        self.tmpPath = getPath(f"BML/cache/search/games/{self.cache_name}")
         self.classs = {}
         super().__init__(parent, text, icon)
         self.setClasss()
@@ -50,18 +55,8 @@ class Origin(Template):
     def classify(self, back):
         name_raw = back.get("name") or ""
         time_raw = back.get("published_at")
-        assets_raw = back.get("assets", [])
-        game_link = next(
-            (a.get("browser_download_url")
-                for a in assets_raw
-                if any(k in a.get("name", "") for k in ("Mindustry", "desktop"))),
-            None
-        )
-        assets = {
-            a["name"]: {"name": a["name"], "linear": a.get("browser_download_url")}
-            for a in assets_raw
-            if a.get("name") and a.get("browser_download_url")
-        }
+        assets = self.release_assets(back)
+        game_link = self.client_url(assets)
         # 如果没有任何可下载的编译包（早期 release），则跳过该 release（不显示、不缓存）
         if not assets:
             return {

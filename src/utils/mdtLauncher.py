@@ -68,8 +68,8 @@ class mdtLauncher(QProcess):
         进程的实际启动、运行、结束都通过信号通知。
         """
         if self.going:
+            # 这次请求没有启动任何进程，不能清理正在运行的进程或它的锁。
             self.log.emit({"type": "error", "text": "gameRunning"})
-            self._emit_finished(-1)
             return False
         if mdt_name not in self.root.mdtManager.getMdts():
             self.log.emit({"type": "error", "text": "mdtNotFound"})
@@ -79,9 +79,9 @@ class mdtLauncher(QProcess):
         self._finished_emitted = False
         self._reload_mods_requested = False
         self._silent_restart = bool(_mods_restart)
+        self.going = 1
         if not self._silent_restart:
             self.game_launched.emit()
-        self.going = 1
         self.log.emit({"type": "info", "text": "Launch preparation started for: " + mdt_name})
 
         # ---------- 初始化 data ----------
@@ -154,6 +154,7 @@ class mdtLauncher(QProcess):
         self.log.emit({"type": "info", "text": "Starting process: " + self.data["javaPath"] + " -jar " + self.data["mdtJar"]})
         self.start(self.data["javaPath"],
                    self.data["args"] + ["-jar", self.data["mdtJar"]])
+        return True
 
     @staticmethod
     def _signal_pairs():
@@ -170,9 +171,10 @@ class mdtLauncher(QProcess):
     def run(self, mdt_name, java_path=None, args=None, data_path=None,
             _mods_restart=False):
         """对外接口：启动服务端（异步），不阻塞调用线程。"""
-        if not _mods_restart:
-            self._mods_restart_attempts = 0
-        self._java_rescan_done = False
+        if not self.going:
+            if not _mods_restart:
+                self._mods_restart_attempts = 0
+            self._java_rescan_done = False
         self._launch(mdt_name, java_path, args, data_path,
                      _mods_restart=_mods_restart)
 

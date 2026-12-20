@@ -56,7 +56,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 import copy
 import re
 
-__all__ = ["RegistryError", "Entry", "Box", "Registry", "registry", "page",
+__all__ = ["RegistryError", "Entry", "Box", "Registry", "registry",
            "simple", "normalize"]
 
 # 每一段（owner / 接口名的段）的字符规约：与插件 id 同一套
@@ -392,37 +392,31 @@ class Registry:
         if not owner:
             owner = self._current_owner()
         full_key = f"{owner}/{name}"
-        actor = self._session_owner or owner
-        block = self._write_bucket(actor)
+        # 加载期由会话确定身份。运行期覆盖别人的 key 时，by 才是登记方。
+        actor = self._session_owner or override_by or owner
         path = _path(iface_owner, iface_name)
-        regs = block["registers"].setdefault(iface_owner, {})
-        # 每个 owner 只写自己那份；别人的层靠合并视图读到
-        table = regs.setdefault(iface_name, {})
-        mine = table.setdefault(full_key, [])
         stack = self._layers(iface_owner, iface_name, full_key)
         self._check_write(contract, point, full_key, fields, mode, stack, actor)
 
-        if mode == "new":
-            if stack:
-                raise RegistryError(
-                    f"{path} 里已存在条目 {full_key!r}（要顶掉它用 set）")
-            mine.append(self._layer(actor, fields))
-        elif mode == "set":
-            mine.append(self._layer(actor, fields))
-        else:                                        # update
+        if mode == "update":
             if not stack:
                 raise RegistryError(f"{path} 里没有条目 {full_key!r}，无法 update")
-            idx = next((i for i in range(len(mine) - 1, -1, -1)
-                        if mine[i].get("by") == actor), None)
-            if idx is None:
+            table = self._stage if self.in_session() else self.data
+            regs = table.get(actor, {}).get("registers", {})
+            mine = regs.get(iface_owner, {}).get(iface_name, {}).get(full_key)
+            if not mine or mine[-1].get("by") != actor:
                 raise RegistryError(
                     f"{path}#{full_key} 不是你登记的（是 {stack[-1].get('by')!r}），"
                     f"不能 update")
-            merged = dict(mine[idx])
-            merged.update(fields)
-            mine[idx] = merged
-        if not mine:
-            table.pop(full_key, None)
+            mine[-1] = dict(mine[-1], **fields)
+        else:
+            if mode == "new" and stack:
+                raise RegistryError(
+                    f"{path} 里已存在条目 {full_key!r}（要顶掉它用 set）")
+            # 校验成功才建桶，失败的登记不能留下空栈。
+            regs = self._write_bucket(actor)["registers"].setdefault(iface_owner, {})
+            entries = regs.setdefault(iface_name, {})
+            entries.setdefault(full_key, []).append(self._layer(actor, fields))
         self._notify(path)
         return self.get(point, full_key)
 
@@ -448,7 +442,8 @@ class Registry:
         if unknown:
             raise RegistryError(
                 f"{point}#{key}: 未知字段 {unknown}；该接口只接受 {sorted(allowed)}")
-        merged = dict(stack[-1]) if stack else {}
+        # set 会新建一层，不能借用上一层的必填字段通过检查。
+        merged = dict(stack[-1]) if mode == "update" and stack else {}
         merged.update(fields)
         missing = sorted(set(contract["required"]) - set(merged))
         if missing:
@@ -551,15 +546,15 @@ class Registry:
         产物归「登记它的那个 owner」，不能按 key 前缀去猜 —— 比如宿主构建页面时
         回填 main/btn，条目可能长在插件自己的桶里。
         """
-        for table in (self.data, self._stage or {}):
+        # 同一 key 可能被多个插件覆盖，按 seq 选当前生效层，与 get() 一致。
+        target, latest = {}, []
+        for table in self._tables():
             for b in table.values():
-                regs = b["registers"].get(iface_owner)
-                if not regs:
-                    continue
-                sec = regs.get(iface_name, {})
-                if full_key in sec:
-                    return sec, sec[full_key]
-        return {}, []
+                sec = b["registers"].get(iface_owner, {}).get(iface_name, {})
+                stack = sec.get(full_key)
+                if stack and (not latest or stack[-1]["seq"] > latest[-1]["seq"]):
+                    target, latest = sec, stack
+        return target, latest
 
     def _entry(self, point, key, stack, contract):
         top = stack[-1]

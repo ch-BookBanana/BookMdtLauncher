@@ -34,9 +34,7 @@ from ..resources import (ACT_EYE, ACT_EYE_OFF, BACKG_MAIN, BTN_SETTING,
 from src.BMLCore import registrar
 from ..registry import Box, registry
 
-from ._init import *
-from .Stack.gameManager import GameManager
-from .Stack.GameManager.mods import Mods
+from ._init import Leftw, Mainw, Page, QWidget, open_overlay
 
 # 条目 key → 那一项的界面参数（原先写在登记里，现在归本文件自己拿）
 _FIELDS = {
@@ -751,9 +749,10 @@ class Start(Page):
                     for group in self.groups.values():
                         if group.remove(game):
                             break
-                    target = self.groups.get(data["group"])
-                    if target:
-                        target.add(game)
+                    name = data["group"]
+                    if name not in self.groups:
+                        self.groups[name] = self.Group(self, name)
+                    self.groups[name].add(game)
                 elif etype == "iconChanged":
                     for group in self.groups.values():
                         if group.refresh_icon(game):
@@ -1105,6 +1104,7 @@ def _open_game_manager(parent, game):
 
 def _open_mods(parent, game):
     """直接开 Mods 页，不经过 GameManager 容器。"""
+    from .Stack.GameManager.mods import Mods
     page = Mods(Box(parent=parent, game=game))
     events.emit("stackRequested", page)
 
