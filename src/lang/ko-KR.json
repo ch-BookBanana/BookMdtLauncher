@@ -77,7 +77,6 @@
 
 
 
-    "core.wid.top.close": "닫기",
     "core.wid.closeAsk.title": "런처 닫기",
     "core.wid.closeAsk.tip": "트레이로 숨길까요, 아니면 런처를 종료할까요? 아래의 “설정에 저장”을 체크하면 다시 묻지 않습니다.",
     "core.wid.closeAsk.tray": "트레이로 숨기기",
@@ -179,13 +178,17 @@
     "core.wid.pages.downloadList.active": "다운로드 중",
     "core.wid.pages.downloadList.paused": "일시 중지됨",
     "core.wid.pages.downloadList.pending": "재개 대기 중",
-    "core.wid.pages.downloadList.pause": "일시 중지",
-    "core.wid.pages.downloadList.resume": "재개",
-    "core.wid.pages.downloadList.cancel": "취소",
     "core.wid.pages.downloadList.continue": "재개",
-    "core.wid.pages.downloadList.delete": "삭제",
 
     "core.wid.pages.game": "게임",
+    "core.wid.pages.game.addGroup": "그룹 추가",
+    "core.wid.pages.game.addGroup.tip": "새 그룹 이름",
+    "core.wid.pages.game.addGroup.empty": "그룹 이름을 입력하세요",
+    "core.wid.pages.game.addGroup.reserved": "<:| 로 시작하거나 |:> 로 끝나는 이름은 예약되어 있습니다",
+    "core.wid.pages.game.addGroup.dup": "같은 이름의 그룹이 이미 있습니다",
+    "core.wid.pages.game.renameGroup": "그룹 이름 변경",
+    "core.wid.pages.game.delGroup": "그룹 삭제",
+    "core.wid.pages.game.delGroup.tip": "선택한 그룹을 삭제할까요? 소속된 인스턴스는 기본 그룹으로 이동합니다:",
     "core.wid.pages.gameManager": "게임 관리",
 
     "core.wid.pages.gameManage.java.follow": "전역 설정 따르기",
@@ -211,6 +214,7 @@
 
     "core.wid.pages.setting.launcher.general": "일반",
     "core.wid.pages.setting.launcher.general.close": "창을 닫을 때",
+    "core.wid.pages.setting.launcher.general.autoStart": "Windows 시작 시 실행",
 
     "core.wid.pages.setting.launcher.java": "전역 Java",
     "core.wid.pages.setting.launcher.java.select": "Java 선택",
@@ -219,7 +223,6 @@
     "core.wid.pages.setting.launcher.java.add": "Java 추가",
     "core.wid.pages.setting.launcher.java.add.ok": "Java $1 인식됨",
 
-    "core.tray.menu.close": "닫기",
 
     "core.github.token":       "GitHub\n\n--코어 API--\n남은 횟수:$1\n리셋:$2\n--검색 API--\n남은 횟수:$3\n리셋:$4",
     "core.github.token.none":  "GitHub\n로그인하지 않았습니다. 로그인하면\n더 많은 검색 횟수를 얻을 수 있습니다\n\n--코어 API--\n남은 횟수:$1\n리셋:$2\n--검색 API--\n남은 횟수:$3\n리셋:$4",
@@ -258,10 +261,15 @@
     "core.github.settings.latencyError": "요청 실패: $1",
 
 
+    "core.text.resume": "재개",
+    "core.text.pause": "일시 중지",
+    "core.text.close": "닫기",
+    "core.text.delete": "삭제",
     "core.text.cancel": "취소",
     "core.text.yes": "확인",
     "core.text.done": "완료",
     "core.text.return": "뒤로",
+    "core.text.all": "전체",
     "core.text.default": "기본값",
     "core.text.basedOn": " ($1 기반)",
     "core.text.save": "저장",

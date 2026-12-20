@@ -120,7 +120,7 @@ class Setting(Page):
                 self.icon=icon
 
                 self._init_wid()
-                events.lang.changed.connect(self.langing)
+                events.lazy_lang(self, self.langing)
 
             def _init_wid(self):
                 self.layout = QVBoxLayout(self)
@@ -294,6 +294,9 @@ class Setting(Page):
                 self._t1_lang.combo.activated.connect(lambda: events.lang.load(self._t1_lang.combo.currentData()) if self._t1_lang.combo.currentIndex() != -1 and not self._t1_lang.combo.currentData() == events.settings["language"] else None)
 
             def _wire_general(self):
+                self._t2_auto.set_value(bool(events.settings.get("autoStart")))
+                self._t2_auto.push.connect(self._set_autostart)
+
                 def _t2_close_fill():
                     combo = self._t2_close.combo
                     value = events.settings["closeByTray"]
@@ -313,6 +316,13 @@ class Setting(Page):
                 self._t2_close.combo.popupAboutToShow.connect(_t2_close_fill)
                 self._t2_close.combo.activated.connect(
                     lambda: _t2_close_pick(self._t2_close.combo.currentData()))
+
+            def _set_autostart(self, checked):
+                from ..autoStart import set_enabled
+                if not set_enabled(checked, events.logger):
+                    self._t2_auto.set_value(not checked)
+                    return
+                events.settings["autoStart"] = checked
 
             def _wire_java(self):
                 self._t3_add_row = self.sec_java.add_wid(QWidget(), 20)
@@ -409,8 +419,8 @@ class Setting(Page):
                     self.init_wid()
                     self.langing()
                     self.lighting(bool(events.settings.get("theme")))
-                    events.theme.changed.connect(self.lighting)
-                    events.lang.changed.connect(self.langing)
+                    events.lazy_theme(self, self.lighting)
+                    events.lazy_lang(self, self.langing)
 
                 def init_wid(self):
                     self.setFixedSize(360, 160)
@@ -488,7 +498,7 @@ class Setting(Page):
                     self.title.setText(events.lang.get("core.wid.pages.setting.launcher.java.add"))
                     self.dir.setText(self.folder)
                     self.btn_ok.setText(events.lang.get("core.text.yes"))
-                    self.btn_close.setToolTip(events.lang.get("core.wid.top.close"))
+                    self.btn_close.setToolTip(events.lang.get("core.text.close"))
                     if self.error is not None:
                         # 错误态：目录不可用，提示行只说原因
                         self.msg.setStyleSheet("font-size: 13px; color: %s;"
@@ -593,6 +603,8 @@ def register():
         "core.setting.lang", title="core.wid.pages.setting.launcher.preferences.lang", build=_combo, attr="_t1_lang")
     group.get("core.setting.general").add(
         "core.setting.close", title="core.wid.pages.setting.launcher.general.close", build=_combo, attr="_t2_close")
+    group.get("core.setting.general").add(
+        "core.setting.autoStart", title="core.wid.pages.setting.launcher.general.autoStart", build=_bool, attr="_t2_auto")
     group.get("core.setting.java").add(
         "core.setting.java.select", title="core.wid.pages.setting.launcher.java.select", build=_combo, attr="_t3_select")
 

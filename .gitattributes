@@ -33,6 +33,7 @@
 *.jpeg   binary
 *.gif    binary
 *.webp   binary
+*.aatls  binary
 *.jar    binary
 *.zip    binary
 *.mp3    binary

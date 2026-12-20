@@ -28,7 +28,8 @@ init = {
 
 from PySide6.QtCore import Qt, QObject, QEvent, QTimer, QSize, QByteArray, Signal
 from PySide6.QtGui import (
-    QColor, QPixmap, QIcon, QFont, QCursor, QAction
+    QColor, QPixmap, QIcon, QFont, QCursor, QAction, QPainter, QPainterPath,
+    QPalette
 )
 from PySide6.QtWidgets import (
     QWidget, QScrollBar, QApplication, QHBoxLayout, QVBoxLayout, QStackedWidget, QPushButton, QLabel,
@@ -39,6 +40,7 @@ import sys, os, winreg, logging, locale, shutil, traceback, webbrowser
 from datetime import datetime
 import ctypes
 import ctypes.wintypes
+from shiboken6 import isValid
 
 
 def _safe_fmt_exc(exc=None, limit=None):
@@ -61,6 +63,105 @@ def _safe_fmt_exc(exc=None, limit=None):
         return "".join(traceback.format_exception_only(type(exc), exc))
     except BaseException:
         return "%s: %s" % (type(exc).__name__, exc)
+
+
+def _native_startup_error(err_msg):
+    """Qt 都起不来时的最后兜底：直接用 Win32 消息框，不再碰 Qt。"""
+    try:
+        ctypes.windll.user32.MessageBoxW(
+            None, err_msg, "Book MDT Launcher - Error", 0x10)
+        return True
+    except BaseException:
+        try:
+            sys.stderr.write(err_msg + "\n")
+            sys.stderr.flush()
+        except BaseException:
+            pass
+        return False
+
+
+def _report_startup_error(err_msg):
+    """启动期异常的统一出口。
+
+    Main 的类定义/注册阶段就可能抛异常，此时 QApplication 还不存在；
+    先补一个临时 QApplication，再建错误对话框。连 Qt 都不可用时退回
+    Win32 MessageBox，保证不会只留一个无窗口进程。
+    """
+    App = globals().get("QApplication")
+    app = None
+    try:
+        if App is not None:
+            app = App.instance()
+        if app is None and App is not None:
+            app = App(sys.argv)
+    except BaseException:
+        app = None
+
+    if app is None:
+        _native_startup_error(err_msg)
+        return
+
+    try:
+        dialog = QDialog()
+        dialog.setWindowTitle("Book MDT Launcher - Error")
+        dialog.setMinimumSize(550, 400)
+        dialog.setWindowFlags(
+            dialog.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+
+        layout = QVBoxLayout(dialog)
+        layout.setSpacing(10)
+        layout.setContentsMargins(15, 15, 15, 15)
+
+        info_label = QLabel(
+            "启动器貌似出现了一点问题，请带上下面这段错误信息前往 "
+            "https://github.com/ch-BookBanana/BookMdtLauncher/issues 提交反馈\n\n"
+            "The launcher seems to have encountered a problem. Please take the"
+            "following error message and submit feedback at "
+            "https://github.com/ch-BookBanana/BookMdtLauncher/issues \n"
+        )
+        info_label.setWordWrap(True)
+        info_label.setStyleSheet("font-size: 13px;")
+        layout.addWidget(info_label)
+
+        text_edit = QTextEdit()
+        text_edit.setReadOnly(True)
+        text_edit.setPlainText(err_msg)
+        text_edit.setStyleSheet(
+            "font-family: Consolas, 'Courier New', monospace; font-size: 12px;")
+        layout.addWidget(text_edit, 1)
+
+        btn_layout = QHBoxLayout()
+        btn_layout.addStretch()
+
+        skip_btn = QPushButton("跳转 Skip")
+        skip_btn.setFixedWidth(120)
+        skip_btn.clicked.connect(lambda: webbrowser.open(
+            "https://github.com/ch-BookBanana/BookMdtLauncher/issues"
+        ))
+        btn_layout.addWidget(skip_btn)
+
+        cancel_btn = QPushButton("取消 Cancel")
+        cancel_btn.setFixedWidth(120)
+        cancel_btn.clicked.connect(dialog.reject)
+        btn_layout.addWidget(cancel_btn)
+
+        layout.addLayout(btn_layout)
+
+        dialog.rejected.connect(app.quit)
+        dialog.exec()
+    except BaseException:
+        _native_startup_error(err_msg)
+
+
+app = None
+if __name__ == "__main__":
+    # 先把 QApplication 放出来：后面 Main 的类定义/注册阶段也可能抛错，
+    # 那时必须已经有一个 QApplication 才能用 PySide6 弹错误框。
+    try:
+        app = QApplication(sys.argv)
+    except BaseException:
+        _native_startup_error(_safe_fmt_exc())
+        os._exit(1)
 
 
 try:
@@ -100,6 +201,12 @@ try:
     class Main():
         def __init__(self,app):
             self.app = app
+            from src.utils.themeScope import theme_scope
+            theme_scope.bind(app)
+            font = QFont()
+            font.setFamily("Microsoft Yahei")
+            font.setPointSize(8)
+            app.setFont(font)
         
             # 全局拦截滚动条右键菜单
             class _ScrollBarFilter(QObject):
@@ -142,7 +249,6 @@ try:
 
             self.saveSettings()
 
-
             self.launcher = mdtLauncher(self, self.settings)
             self.githubAPI = GithubAPI()
             self.githubAPI.bindSettings(self.settings)
@@ -180,6 +286,7 @@ try:
 
             self.tray = self.Tray(self, self)
             self.window = self.Window(self, self)
+            self.githubAPI.loginCompleted.connect(self._focus_after_login)
 
             QThTimer.task(100, lambda event: self.mdtManager.preload_all())
 
@@ -196,6 +303,33 @@ try:
             _attach_java_ui(self)
 
             startup.register(self)
+
+            # 等窗口/下载页都构造并订阅完之后，再发起第一次资源库同步。
+            # settings 会记住上次成功时间，间隔未到则跳过。
+            from src.utils.mdtResourceLibrary import resourceLibrary
+            resourceLibrary.bind_settings(self.settings)
+            resourceLibrary.start()
+
+        def _focus_after_login(self):
+            """登录完成后把启动器拉到前台。"""
+            try:
+                win = getattr(self, "window", None)
+                if win is None:
+                    return
+                if hasattr(win, "force_activate"):
+                    win.force_activate()
+                else:
+                    if win.isMinimized():
+                        win.showNormal()
+                    elif not win.isVisible():
+                        win.show()
+                    win.raise_()
+                    win.activateWindow()
+            except Exception as e:
+                try:
+                    self.logger.warning(f"focus after login failed: {e}")
+                except Exception:
+                    pass
 
         def _register_tools(self):
             """宿主工具登记到 v3 注册点 core/tools。
@@ -293,6 +427,11 @@ try:
                 pass
             try:
                 _qd_shutdown_all()
+            except Exception:
+                pass
+            try:
+                from src.utils.themeScope import theme_scope
+                theme_scope.shutdown()
             except Exception:
                 pass
             try:
@@ -482,19 +621,18 @@ try:
                 if extra:
                     qss = qss.rstrip() + "\n\n" + "\n\n".join(x.strip() for x in extra) + "\n"
 
-                app = QApplication.instance()
-                if app:
-                    app.setStyleSheet(qss)
-                    self.logger.debug(f"Loading QtStyleSheet from {theme_file}:\n{qss} ")
-
-                font = QFont()
-                font.setFamily("Microsoft Yahei")
-                font.setPointSize(8)
-                app.setFont(font)
+                from src.utils.themeScope import theme_scope, popup_qss
+                # 完整样式只应用到页面/chrome 根控件；QMenu / QToolTip /
+                # QComboBox 弹层等顶层浮窗在 Show 时单独套 popup_qss。
+                theme_scope.set_theme(qss, popup_qss(qss))
 
                 # 广播主题变化：控件的 lighting 接在 ThemeService.changed 上；
                 # qss 已经刷完，此刻广播新主题（插件侧走 core/theme）
                 self.theme.set(is_light)
+                pal = self.window.palette()
+                pal.setColor(QPalette.Window, QColor(self.theme.get("panel_alt")))
+                self.window.setPalette(pal)
+                self.window.setAutoFillBackground(True)
                 self.logger.info(t(self.langer.get("core.log.info.themeChange"), "light" if is_light else "dark"))
             finally:
                 # 完成：重新启用绘制（异常也保证恢复，避免窗口卡在不绘制状态）
@@ -555,18 +693,67 @@ try:
                             pass
                 super().changeEvent(event)
 
-            def restore_from_tray(self):
-                self.show()
+            def force_activate(self):
+                """把窗口真正提到前台；单靠 activateWindow() 在 Windows 上
+                经常只闪任务栏，尤其是从浏览器授权回来的时候。"""
                 if self.isMinimized():
-                    # 最小化
                     if self._last_window_state == Qt.WindowMaximized:
                         self.showMaximized()
                     else:
                         self.showNormal()
-                else:
-                    # 提层
-                    self.raise_()
+                elif not self.isVisible():
+                    self.show()
+                self.raise_()
                 self.activateWindow()
+
+                if sys.platform != "win32":
+                    return
+                try:
+                    hwnd = int(self.winId())
+                    user32 = ctypes.windll.user32
+                    user32.GetForegroundWindow.restype = ctypes.wintypes.HWND
+                    user32.GetWindowThreadProcessId.argtypes = [
+                        ctypes.wintypes.HWND,
+                        ctypes.POINTER(ctypes.wintypes.DWORD)]
+                    user32.GetWindowThreadProcessId.restype = ctypes.wintypes.DWORD
+                    user32.AttachThreadInput.argtypes = [
+                        ctypes.wintypes.DWORD, ctypes.wintypes.DWORD,
+                        ctypes.wintypes.BOOL]
+                    user32.ShowWindow.argtypes = [
+                        ctypes.wintypes.HWND, ctypes.c_int]
+                    user32.BringWindowToTop.argtypes = [ctypes.wintypes.HWND]
+                    user32.SetForegroundWindow.argtypes = [ctypes.wintypes.HWND]
+                    user32.SetWindowPos.argtypes = [
+                        ctypes.wintypes.HWND, ctypes.wintypes.HWND,
+                        ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                        ctypes.c_int, ctypes.c_uint]
+                    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                    fg = user32.GetForegroundWindow()
+                    fg_tid = 0
+                    if fg:
+                        pid = ctypes.wintypes.DWORD()
+                        fg_tid = user32.GetWindowThreadProcessId(
+                            fg, ctypes.byref(pid))
+                    cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+                    attached = False
+                    if fg_tid and fg_tid != cur_tid:
+                        attached = bool(user32.AttachThreadInput(
+                            cur_tid, fg_tid, True))
+                    user32.BringWindowToTop(hwnd)
+                    user32.SetForegroundWindow(hwnd)
+                    user32.SetWindowPos(
+                        hwnd, 0, 0, 0, 0, 0,
+                        0x0001 | 0x0002 | 0x0040)  # NOSIZE|NOMOVE|SHOWWINDOW
+                    if attached:
+                        user32.AttachThreadInput(cur_tid, fg_tid, False)
+                except Exception as e:
+                    try:
+                        self.root.logger.debug(f"force_activate failed: {e}")
+                    except Exception:
+                        pass
+
+            def restore_from_tray(self):
+                self.force_activate()
 
             def openGithubSetting(self):
                 """打开 GitHub 设置页：现建一个并入叠。
@@ -633,6 +820,11 @@ try:
                 # 放在最后建，层序天然在浮层之上（它显示时浮层一定是关着的）。
                 self._dropHint = DropHint(self)
                 self._dropHint.setGeometry(0, 0, self.width(), self.height())
+
+                from src.utils.themeScope import theme_scope
+                for root in (self.left, self.lline, self.stren,
+                             self.main.top, self.main.tline):
+                    theme_scope.register(root)
 
             def _on_drag_requested(self, phase, event):
                 """遮罩层请求拖动无边框窗口：转给窗口自己那套 drag_begin/move/end。"""
@@ -887,7 +1079,7 @@ try:
 
                         self.init_ui()
                         self.init_wid()
-                        events.theme.changed.connect(self.lighting)
+                        events.lazy_theme(self, self.lighting)
 
                     def init_ui(self):
                         self.setFixedSize(180, 40)
@@ -1066,8 +1258,8 @@ try:
                             self.text_ = text
                             self.init_ui()
                             self.init_wid()
-                            events.theme.changed.connect(self.lighting)
-                            events.lang.changed.connect(self.langing)
+                            events.lazy_theme(self, self.lighting)
+                            events.lazy_lang(self, self.langing)
 
                         def init_ui(self):
                             self.setFixedSize(180, 40)
@@ -1258,12 +1450,21 @@ try:
                             self.parent = parent
                             self.root = root
                             self._hover_pending = False
+                            self._light = False
+                            self._avatar_fetching_url = None
+                            self._avatar_url = None
+                            self._user_fetching = False
+                            self._auth_generation = 0
                             self.init_ui()
-                            events.theme.changed.connect(self.lighting)
+                            events.lazy_theme(self, self.lighting)
                             self.clicked.connect(self.root.window.openGithubSetting)
                             self.root.githubAPI.refreshed.connect(self._update_tooltip)
+                            self.root.githubAPI.authChanged.connect(self._refresh_icon)
                             self.root.githubAPI.authChanged.connect(self._update_tooltip)
+                            self.root.githubAPI.authExpired.connect(self._refresh_icon)
                             self.root.githubAPI.authExpired.connect(self._update_tooltip)
+                            self.root.githubAPI.loginCompleted.connect(self._on_login_completed)
+                            self._refresh_icon()
 
                         def init_ui(self):
                             self.setFixedSize(28, 28)
@@ -1271,8 +1472,176 @@ try:
                             self.setStyleSheet("QPushButton {border-radius: 15px;}")
 
                         def lighting(self, light):
-                            self.setIcon(QIcon(change_color(getPath(BRAND_GITHUB),theme_icon(light, strong=True))))
+                            self._light = light
+                            self._refresh_icon()
+
+                        def _brand_icon(self):
+                            return change_color(
+                                getPath(BRAND_GITHUB),
+                                theme_icon(self._light, strong=True))
+
+                        def _avatar_cache(self):
+                            folder = getPath("BML/cache")
+                            os.makedirs(folder, exist_ok=True)
+                            return os.path.join(folder, "github_avatar.png")
+
+                        def _on_login_completed(self):
+                            """新登录先作废旧账号头像，等 getUser/新头像回来。"""
+                            self._auth_generation += 1
+                            self._user_fetching = False
+                            self._avatar_fetching_url = None
+                            self._avatar_url = None
+                            try:
+                                cache = self._avatar_cache()
+                                for path in (cache, cache + ".url"):
+                                    if os.path.isfile(path):
+                                        os.remove(path)
+                            except Exception:
+                                pass
+                            try:
+                                self.root.settings["github"]["user"] = {
+                                    "name": None,
+                                    "headurl": None,
+                                }
+                                events.saveSettings()
+                            except Exception:
+                                pass
+                            self.setIcon(self._brand_icon())
                             self.setIconSize(QSize(28, 28))
+                            self._fetch_user()
+
+                        def _refresh_icon(self):
+                            """未登录用品牌图标；已登录只认当前 headurl 对应的头像。"""
+                            try:
+                                if not self.root.githubAPI.hasToken():
+                                    self._avatar_url = None
+                                    self.setIcon(self._brand_icon())
+                                    self.setIconSize(QSize(28, 28))
+                                    return
+
+                                user = self.root.settings["github"].get("user") or {}
+                                url = user.get("headurl")
+                                if not url:
+                                    self.setIcon(self._brand_icon())
+                                    self.setIconSize(QSize(28, 28))
+                                    self._fetch_user()
+                                    return
+                                self._show_avatar(url)
+                            except Exception:
+                                self.setIcon(self._brand_icon())
+                                self.setIconSize(QSize(28, 28))
+
+                        def _show_avatar(self, url):
+                            if self._avatar_url == url:
+                                return
+                            cache = self._avatar_cache()
+                            marker = cache + ".url"
+                            try:
+                                with open(marker, "r", encoding="utf-8") as f:
+                                    cached_url = f.read().strip()
+                            except Exception:
+                                cached_url = ""
+                            if cached_url == url and os.path.isfile(cache):
+                                pix = QPixmap(cache)
+                                if not pix.isNull():
+                                    self._apply_avatar_pixmap(pix, url)
+                            # 和设置页一致：先显示缓存，但始终再拉一次最新头像。
+                            self._fetch_avatar(url)
+
+                        def _fetch_user(self):
+                            if self._user_fetching or not self.root.githubAPI.hasToken():
+                                return
+                            self._user_fetching = True
+
+                            generation = self._auth_generation
+
+                            def _done(result):
+                                self._user_fetching = False
+                                if not isValid(self) or not self.root.githubAPI.hasToken():
+                                    return
+                                if generation != self._auth_generation:
+                                    return
+                                if not isinstance(result, tuple) or len(result) != 2:
+                                    return
+                                ok, data = result
+                                if not ok:
+                                    return
+                                body = data.get("body", {}) if isinstance(data, dict) else {}
+                                self.root.settings["github"]["user"] = {
+                                    "name": body.get("login"),
+                                    "headurl": body.get("avatar_url"),
+                                }
+                                events.saveSettings()
+                                self._refresh_icon()
+
+                            QThTimer.task(
+                                0, lambda e: self.root.githubAPI.getUser(),
+                                result_callback=_done, dedicated=True)
+
+                        def _fetch_avatar(self, url):
+                            if self._avatar_fetching_url == url:
+                                return
+                            self._avatar_fetching_url = url
+
+                            def _fetch(event=None):
+                                try:
+                                    sess = getattr(self.root.githubAPI, "_session", None)
+                                    if sess is not None:
+                                        resp = sess.get(url, timeout=10)
+                                    else:
+                                        import requests as _req
+                                        resp = _req.get(url, timeout=10)
+                                    if resp.status_code == 200:
+                                        return resp.content
+                                except Exception:
+                                    pass
+                                return None
+
+                            def _done(data):
+                                self._avatar_fetching_url = None
+                                if not isinstance(data, (bytes, bytearray, memoryview)) or not data:
+                                    return
+                                if not isValid(self) or not self.root.githubAPI.hasToken():
+                                    return
+                                user = self.root.settings["github"].get("user") or {}
+                                if user.get("headurl") != url:
+                                    return
+                                pix = QPixmap()
+                                if not pix.loadFromData(data):
+                                    return
+                                cache = self._avatar_cache()
+                                try:
+                                    with open(cache, "wb") as f:
+                                        f.write(data)
+                                    with open(cache + ".url", "w", encoding="utf-8") as f:
+                                        f.write(url)
+                                except Exception:
+                                    pass
+                                self._apply_avatar_pixmap(pix, url)
+
+                            QThTimer.task(0, _fetch, result_callback=_done, dedicated=True)
+
+                        def _apply_avatar_pixmap(self, pix, url):
+                            size = 28
+                            scaled = pix.scaled(size, size, Qt.KeepAspectRatioByExpanding,
+                                                Qt.SmoothTransformation)
+                            round_pix = QPixmap(size, size)
+                            round_pix.fill(Qt.transparent)
+                            painter = QPainter(round_pix)
+                            painter.setRenderHint(QPainter.Antialiasing)
+                            path = QPainterPath()
+                            path.addEllipse(0, 0, size, size)
+                            painter.setClipPath(path)
+                            painter.drawPixmap((size - scaled.width()) // 2,
+                                               (size - scaled.height()) // 2, scaled)
+                            painter.end()
+                            icon = QIcon(round_pix)
+                            if icon.isNull():
+                                self.setIcon(self._brand_icon())
+                            else:
+                                self._avatar_url = url
+                                self.setIcon(icon)
+                            self.setIconSize(QSize(size, size))
 
                         def _update_tooltip(self):
                             """仅更新 tooltip 文本，不触发网络请求。"""
@@ -1343,7 +1712,7 @@ try:
                             self.parent = parent
                             self.root = root
                             self.init_ui()
-                            events.theme.changed.connect(self.lighting)
+                            events.lazy_theme(self, self.lighting)
                             self.shown = True
                             self.hide()
                             self._active_state = None
@@ -1416,7 +1785,7 @@ try:
                             self.logo_ = logo
                             self.setLogo_ = 0
                             self.init_ui()
-                            events.theme.changed.connect(self.lighting)
+                            events.lazy_theme(self, self.lighting)
 
                         def init_ui(self):
                             self.setFixedSize(30,30)
@@ -1707,7 +2076,7 @@ try:
                 self.langing()
 
             def langing(self):
-                self.menu_close.setText(self.root.langer.get("core.tray.menu.close"))
+                self.menu_close.setText(self.root.langer.get("core.text.close"))
                 for act, e in getattr(self, "_plugin_actions", ()):
                     act.setText(self.root.langer.get(e.title))
 
@@ -1817,7 +2186,6 @@ try:
                 return 0, None, last_hr
 
     if __name__ == "__main__":
-        app = QApplication(sys.argv)
         socket = QLocalSocket()
         socket.connectToServer("BookMdtLauncherMI")
 
@@ -1840,57 +2208,15 @@ try:
                 sys.stderr.flush()
             except Exception:
                 pass
-            os._exit(code)
+            # 不要让进程在 Qt/shiboken 仍加载时被 os._exit 强制终止：
+            # Windows 会进入 DLL detach，PySide6 的 shiboken6 曾在这里崩溃。
+            # 正常退出让 Python/Qt 自己完成清理；aboutToQuit 已停掉后台线程。
+            sys.exit(code)
+
 
 except Exception as e:
     err_msg = _safe_fmt_exc(e)
-
     print(err_msg)
-
-    dialog = QDialog()
-    dialog.setWindowTitle("Book MDT Launcher - Error")
-    dialog.setMinimumSize(550, 400)
-    dialog.setWindowFlags(dialog.windowFlags() & ~Qt.WindowContextHelpButtonHint)
-
-    layout = QVBoxLayout(dialog)
-    layout.setSpacing(10)
-    layout.setContentsMargins(15, 15, 15, 15)
-
-    info_label = QLabel(
-        "启动器貌似出现了一点问题，请带上下面这段错误信息前往 "
-        "https://github.com/ch-BookBanana/BookMdtLauncher/issues 提交反馈\n\n"
-        "The launcher seems to have encountered a problem. Please take the"
-        "following error message and submit feedback at "
-        "https://github.com/ch-BookBanana/BookMdtLauncher/issues \n"
-    )
-    info_label.setWordWrap(True)
-    info_label.setStyleSheet("font-size: 13px;")
-    layout.addWidget(info_label)
-
-    text_edit = QTextEdit()
-    text_edit.setReadOnly(True)
-    text_edit.setPlainText(err_msg)
-    text_edit.setStyleSheet("font-family: Consolas, 'Courier New', monospace; font-size: 12px;")
-    layout.addWidget(text_edit, 1)
-
-    btn_layout = QHBoxLayout()
-    btn_layout.addStretch()
-
-    skip_btn = QPushButton("跳转 Skip")
-    skip_btn.setFixedWidth(120)
-    skip_btn.clicked.connect(lambda: webbrowser.open(
-        "https://github.com/ch-BookBanana/BookMdtLauncher/issues"
-    ))
-    btn_layout.addWidget(skip_btn)
-
-    cancel_btn = QPushButton("取消 Cancel")
-    cancel_btn.setFixedWidth(120)
-    cancel_btn.clicked.connect(dialog.reject)
-    btn_layout.addWidget(cancel_btn)
-
-    layout.addLayout(btn_layout)
-
-    dialog.rejected.connect(QApplication.quit)
-    dialog.exec()
+    _report_startup_error(err_msg)
     # 出错分支同样强制退出，避免残留线程导致挂起/崩溃弹窗
     os._exit(1)

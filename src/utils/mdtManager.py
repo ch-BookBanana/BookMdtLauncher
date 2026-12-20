@@ -462,6 +462,10 @@ class mdtManager(QObject):
     FOLLOW = "<:|follow|:>"
     # settings["gameList"] 里默认分组的键（是个符号名，显示前要过 i18n 翻成「默认」）
     DEFAULT_GROUP = "<:|default|:>"
+    # 符号键的固定首尾：`<:|…|:>`。这套格式由宿主占用（默认分组、跟随全局等），
+    # 用户建的分组不能长这样，否则会和宿主自己的键撞上。
+    SYMBOL_PREFIX = "<:|"
+    SYMBOL_SUFFIX = "|:>"
 
     DATA_ROOT_NAME = "data"
     DATA_DIR_NAME = "Mindustry"
@@ -482,6 +486,7 @@ class mdtManager(QObject):
         super().__init__(parent)
         self.settings = settings
         self.timer = None
+        self._batch_group = False
         self.checkGame()
         self.icon_timer = QThTimer.taskP(1000, lambda e: self.check_icons())
         self.icon_timer.setParent(self)
@@ -867,7 +872,9 @@ class mdtManager(QObject):
 
         图标解析优先级：子目录 icon.png > BML.json 的 icon_path > 默认图标。
         icon_path 为 null 或指向无效图片时自动写回默认图标（DEFAULT_ICON）。
-        使用 (jar_mtime, png, png_mtime, png_size) 作为缓存键，避免重复读取 zip。
+        使用 (jar_mtime, jar_size, png, png_mtime, png_size) 作为缓存键，避免重复
+        读取 zip。jar_size 是给 mtime 兜底的：jar 被原地换掉而时间戳被解压工具
+        保留时，只有尺寸会变 —— 它对 mtime 是零成本加固。
 
         fork（MindustryX 等）额外带回 mod / modVersion / minGameVersion 三个字段，
         与 jarImport.read_fork_info 同源：官方包这三项是空串，显示层据此回落。
@@ -906,12 +913,14 @@ class mdtManager(QObject):
 
         jar_path = cls._get_mdt_jar_path(subdir_name)
         jar_mtime = 0
+        jar_size = 0
         try:
             jar_mtime = os.path.getmtime(jar_path)
+            jar_size = os.path.getsize(jar_path)
         except OSError:
             pass
 
-        cache_key = (jar_mtime, png, png_mtime, png_size)
+        cache_key = (jar_mtime, jar_size, png, png_mtime, png_size)
         if subdir_name in cls._mdt_msg_cache:
             cached_key, cached_data = cls._mdt_msg_cache[subdir_name]
             if cached_key == cache_key:
@@ -965,12 +974,15 @@ class mdtManager(QObject):
                 resolved = png_path
                 png_mtime = os.path.getmtime(png_path)
                 png_size = os.path.getsize(png_path)
+            jar_path = self._get_mdt_jar_path(mdt)
             jar_mtime = 0
+            jar_size = 0
             try:
-                jar_mtime = os.path.getmtime(self._get_mdt_jar_path(mdt))
+                jar_mtime = os.path.getmtime(jar_path)
+                jar_size = os.path.getsize(jar_path)
             except OSError:
                 pass
-            new_key = (jar_mtime, resolved, png_mtime, png_size)
+            new_key = (jar_mtime, jar_size, resolved, png_mtime, png_size)
             if self._icon_check_keys.get(mdt) != new_key:
                 # 首次检查只建立基线不通知（启动时 UI 自行加载图标，无需全量刷）
                 first = mdt not in self._icon_check_keys
@@ -1177,6 +1189,141 @@ class mdtManager(QObject):
         对它的任何写操作都报 notFound。
         """
         return self.Editor(self, name)
+
+    # ==================== 分组 ====================
+
+    @classmethod
+    def _reserved_group(cls, name):
+        """分组名是否是宿主占用的符号键格式（`<:|…|:>`）。
+
+        只认首尾标记：开头 `<:|` 或结尾 `|:>` 就算保留 —— 正常分组名不会带这种
+        壳，而这个判据同时挡掉「写全了」「少一半」「只抄了前缀」三种抄错法。
+        """
+        return (name.startswith(cls.SYMBOL_PREFIX)
+                or name.endswith(cls.SYMBOL_SUFFIX))
+
+    def group_name_error(self, name, old=None):
+        """分组名校验：合法返回 None，否则返回错误码（empty / reserved / dup）。
+
+        界面拿它做输入时的即时反馈，add_group / rename_group 落表前也走同一条，
+        免得「界面说能建、落表说重名」这种两套规则。old 是改名时的原名字：
+        改成自己不算重名。
+        """
+        name = str(name or "").strip()
+        if not name:
+            return "empty"
+        if self._reserved_group(name):
+            return "reserved"
+        if name != old and name in self.settings["gameList"]:
+            return "dup"
+        return None
+
+    def groups(self):
+        """分组表快照：[(分组名, [实例名, ...]), ...]，顺序就是表里的顺序。
+
+        只读拷贝：调用方拿去排版/计数，别直接改返回的列表（改不动真实数据，
+        但容易让人误以为能改）。增删分组走 add_group / delete_group，
+        搬实例走 edit(name).group(...) —— 这里是唯一一处直写方式。
+        """
+        return [(key, list(names))
+                for key, names in (self.settings["gameList"] or {}).items()]
+
+    def add_group(self, name):
+        """新建一个空分组；成功返回 None，失败返回错误码。
+
+        错误码：
+            empty    名字为空（只含空白）
+            reserved 撞了宿主的符号键格式（`<:|…|:>`）
+            dup      与已有分组重名，或撞了默认分组
+
+        分组只活在 settings["gameList"] 里，空组也是合法数据（页面会照常列出）。
+        默认分组的显示名由界面翻译，管理器不掺和 i18n —— 「别叫默认」那条
+        由调用方按当前语言自行拦。
+        """
+        name = str(name or "").strip()
+        err = self.group_name_error(name)
+        if err:
+            return err
+        self.settings["gameList"][name] = []
+        self.on_game_changed.emit({"type": "groupsChanged", "group": name})
+        return None
+
+    def batch_group(self, games, group):
+        """批量把实例移入分组：复用 Editor.group，结束时统一保存一次。
+
+        返回 [(实例名, ok, error), ...]。
+        """
+        self._batch_group = True
+        result = []
+        try:
+            for name in list(dict.fromkeys(games or ())):
+                editor = self.edit(name)
+                editor.group(group)
+                result.append((name, editor.ok, editor.error))
+        finally:
+            self._batch_group = False
+        moved = [name for name, ok, _err in result if ok]
+        if moved:
+            # Editor.group 的原地列表修改不会触发 settings watcher，这里统一落盘。
+            self.settings.save()
+            self.on_game_changed.emit({
+                "type": "groupsChanged", "group": group, "games": moved})
+        return result
+
+    def delete_group(self, name):
+        """删除分组：组里的实例移回默认分组（实例本身不动），返回是否删成。
+
+        默认分组、不存在的分组都不删（返回 False），避免手滑把兜底分组清掉。
+        成员先算好再整体赋值：settings 只对「写」发通知，原地 append 不会存盘。
+        """
+        if not name or name == self.DEFAULT_GROUP:
+            return False
+        lists = self.settings["gameList"]
+        if name not in lists:
+            return False
+
+        merged = list(lists.get(self.DEFAULT_GROUP, ()))
+        for game in lists.get(name, ()):
+            if game not in merged:
+                merged.append(game)
+        del lists[name]
+        lists[self.DEFAULT_GROUP] = merged
+        self.on_game_changed.emit({"type": "groupsChanged", "group": name})
+        return True
+
+    def rename_group(self, old, new):
+        """给分组改名；成功返回 None，失败返回错误码。
+
+        错误码：
+            missing  old 不是现有分组（含：想改默认分组 —— 它是个符号键，只能靠
+                     界面翻译成「默认」，不能改名）
+            empty    新名字为空（只含空白）
+            reserved 新名字撞了宿主的符号键格式（`<:|…|:>`）
+            dup      新名字与别的分组重名，或撞了默认分组
+
+        改名不动成员，也不改顺序：整张表按原顺序重建，只有目标键换名字。
+        不重建的话 pop 再插入会把这一组挪到末尾，页签顺序会莫名跳动。
+        成功后发 groupsChanged 事件，事件里带 old / new 两个键。
+        """
+        old = str(old or "")
+        new = str(new or "").strip()
+        lists = self.settings["gameList"]
+        if not old or old == self.DEFAULT_GROUP or old not in lists:
+            return "missing"
+        err = self.group_name_error(new, old)
+        if err:
+            return err
+        if new == old:
+            return None
+
+        items = [(new if key == old else key, names)
+                 for key, names in lists.items()]
+        lists.clear()
+        for key, names in items:
+            lists[key] = names
+        self.on_game_changed.emit(
+            {"type": "groupsChanged", "group": new, "old_group": old})
+        return None
 
     @classmethod
     def check_name(cls, name):
@@ -1521,9 +1668,10 @@ class mdtManager(QObject):
                 while self.name in games:
                     games.remove(self.name)
             lists.setdefault(name, []).append(self.name)
-            self._scanner.on_game_changed.emit({
-                "type": "groupChanged", "game": self.name,
-                "old_group": old_name, "group": name})
+            if not self._scanner._batch_group:
+                self._scanner.on_game_changed.emit({
+                    "type": "groupChanged", "game": self.name,
+                    "old_group": old_name, "group": name})
             return self._ok()
 
         def delete(self):

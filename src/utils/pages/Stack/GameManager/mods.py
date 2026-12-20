@@ -263,7 +263,7 @@ class Mods(QWidget):
         self.delete_all_btn.clicked.connect(self._delete_selected)
 
         self._style_select_bar(bool(events.settings["theme"]))
-        events.theme.changed.connect(self._style_select_bar)
+        events.lazy_theme(self, self._style_select_bar)
 
     def _style_select_bar(self, light):
         for btn, path in ((self.invert_btn, ACT_REDO),
@@ -311,6 +311,7 @@ class Mods(QWidget):
         self.tabbar.hide()
         self.search_head.show()
         self.stack.setCurrentWidget(self.search_page)
+        self.search_scroll.bar().setValue(0)
         self._fill_search()
 
     def _exit_search(self):
@@ -322,6 +323,7 @@ class Mods(QWidget):
         else:
             self.tabbar.hide()
             self.stack.setCurrentWidget(self.empty_page)
+        self.scroll.bar().setValue(0)
         self._update_select_bar()
 
     def _fill_search(self):
@@ -514,7 +516,7 @@ class Mods(QWidget):
 
         def langing(self):
             self.title.setText("删除模组")
-            self.btn_close.setToolTip(events.lang.get("core.wid.top.close"))
+            self.btn_close.setToolTip(events.lang.get("core.text.close"))
             self.warn.setText(
                 f"确定删除选中的 {len(self.mods)} 个模组文件？此操作不可撤销。")
             self.btn_ok.setText("删除")
@@ -855,7 +857,7 @@ class Mods(QWidget):
             self.action_btn.clicked.connect(
                 lambda: self.toggleRequested.emit(self._id))
             self.layout.addWidget(self.action_btn, 0)
-            events.theme.changed.connect(self.lighting)
+            events.lazy_theme(self, self.lighting)
 
         def showEvent(self, event):
             super().showEvent(event)

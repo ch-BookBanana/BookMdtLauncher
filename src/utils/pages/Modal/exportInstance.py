@@ -88,8 +88,8 @@ class ExportInstance(QWidget):
         self.langing()
         self.lighting(bool(events.settings.get("theme")))
         self._refresh()
-        events.theme.changed.connect(self.lighting)
-        events.lang.changed.connect(self.langing)
+        events.lazy_theme(self, self.lighting)
+        events.lazy_lang(self, self.langing)
 
     # ---------- 界面 ----------
 
@@ -207,7 +207,7 @@ class ExportInstance(QWidget):
     def langing(self):
         lang = events.lang
         self.title.setText(lang.get("core.wid.pages.exportInstance.title"))
-        self.btn_close.setToolTip(lang.get("core.wid.top.close"))
+        self.btn_close.setToolTip(lang.get("core.text.close"))
         self.desc.setText(t(lang.get("core.wid.pages.exportInstance.desc"), self.game))
         self.opt.setText(lang.get("core.wid.pages.exportInstance.opt"))
         self.priv.setText(lang.get("core.wid.pages.exportInstance.priv"))
@@ -302,7 +302,7 @@ class ExportInstance(QWidget):
             # 改端。接收方拿 build 算基座（jarImport.upstream_version），
             # minGameVersion 只是 build 不可用时的兜底。
             for key in ("build", "modifier", "number", "type",
-                        "mod", "modVersion", "minGameVersion"):
+                        "mod", "modVersion", "minGameVersion", "upstream"):
                 meta[key] = str(version.get(key) or "")
         except Exception:
             # 读不到版本就不是致命问题：包照样能导，只是标记文件里少几个字段

@@ -55,6 +55,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 import json
 import os
 import shutil
+import struct
 import time
 import zipfile
 
@@ -116,7 +117,7 @@ def blank_info():
     """一份空结果，字段固定 —— 界面和 mdtManager 都按这几个键读。"""
     return {"ok": False, "kind": None, "error": None,
             "build": "", "modifier": "", "number": "", "type": "",
-            "mod": "", "modVersion": "", "minGameVersion": "",
+            "mod": "", "modVersion": "", "minGameVersion": "", "upstream": "",
             "main": "", "size": 0,
             "meta": {}, "members": 0, "unpacked": 0}
 
@@ -177,21 +178,155 @@ def _read_mod_hjson(raw):
     return out
 
 
-def read_fork_info(zf):
-    """从已打开的 jar 里读 fork 声明（mod.hjson），返回那三个字段。
+# ──────────────── 改端身份：mod.hjson + 编译期固化的上游 ────────────────
+#
+# 两件事放在一处读，因为它们回答的是同一个问题：「这个 jar 是谁、从哪分出来的」。
+#
+#   mod.hjson       改端自报家门（MindustryX 的 version / minGameVersion）
+#   Version.class   <clinit> 里 `build` 的初始值
+#
+# 后者是给 MindustryARC 这类端准备的：它把 version.properties 的 build 换成自己的
+# 构建号（30935），Version.init() 也只写新增的 arcBuild，于是 Version.build 始终是
+# 编译期常量（159 = 它分叉时的上游版本）—— 游戏标题下面显示的就是这个常量。
+# 这个数不在常量池里，是字节码里的 sipush 立即数，所以只能读 class；好在那个类
+# 只有几 KB，而且和 mod.hjson 共用一个已经打开的 zip 句柄。
 
-    读不到 / 不是 fork 都返回空串，调用方拿 `modVersion` 判「这是不是改端」。
-    真样本只有 ~170 B；超过 64 KiB 的不猜 —— 那不是一个正经的 mod.hjson。
+_VERSION_CLASS = "mindustry/core/Version.class"
+_CLASS_MAGIC = b"\xca\xfe\xba\xbe"
+_FIELD_REF = 9
+
+
+def _clinit_int(raw, owner, field):
+    """`<clinit>` 里 `putstatic owner.field` 前压栈的整数；没有就返回 0。
+
+    立即数只会是 sipush / bipush / iconst_<n> / ldc(整数) 四种形态，按这四种回看。
     """
-    empty = {"mod": "", "modVersion": "", "minGameVersion": ""}
+    if raw[:4] != _CLASS_MAGIC:
+        raise ValueError("不是 class 文件")
+    i = 8
+    total = struct.unpack(">H", raw[i:i + 2])[0]
+    i += 2
+    pool, n = {}, 1
+    while n < total:
+        tag = raw[i]
+        i += 1
+        if tag == 1:                                   # Utf8
+            size = struct.unpack(">H", raw[i:i + 2])[0]
+            pool[n] = ("utf8", raw[i + 2:i + 2 + size].decode("utf-8", "replace"))
+            i += 2 + size
+        elif tag in (7, 8):                            # Class / String
+            pool[n] = ("idx", struct.unpack(">H", raw[i:i + 2])[0])
+            i += 2
+        elif tag in (9, 10, 11):                       # Field / Method / InterfaceMethod
+            pool[n] = ("ref", tag) + struct.unpack(">HH", raw[i:i + 4])
+            i += 4
+        elif tag == 12:                                # NameAndType
+            pool[n] = ("nat",) + struct.unpack(">HH", raw[i:i + 4])
+            i += 4
+        elif tag in (3, 4):                            # Integer / Float
+            pool[n] = ("num", raw[i:i + 4])
+            i += 4
+        elif tag in (5, 6):                            # Long / Double（占两格）
+            pool[n] = ("wide",)
+            i += 8
+            n += 1
+        elif tag == 15:                                # MethodHandle
+            pool[n] = ("mh",)
+            i += 3
+        elif tag in (16, 19, 20):
+            pool[n] = ("idx",)
+            i += 2
+        elif tag in (17, 18):                          # Dynamic / InvokeDynamic
+            pool[n] = ("dyn",)
+            i += 4
+        else:
+            raise ValueError("常量池标签 %d" % tag)
+        n += 1
+
+    def skip_attrs(pos):
+        count = struct.unpack(">H", raw[pos:pos + 2])[0]
+        pos += 2
+        for _ in range(count):
+            pos += 6 + struct.unpack(">I", raw[pos + 2:pos + 6])[0]
+        return pos
+
+    i += 6                                             # access / this / super
+    i += 2 + 2 * struct.unpack(">H", raw[i:i + 2])[0]  # interfaces
+    count = struct.unpack(">H", raw[i:i + 2])[0]       # fields（只要跳过）
+    i += 2
+    for _ in range(count):
+        i = skip_attrs(i + 6)
+
+    count = struct.unpack(">H", raw[i:i + 2])[0]       # methods
+    i += 2
+    code = None
+    for _ in range(count):
+        name_idx = struct.unpack(">H", raw[i + 2:i + 4])[0]
+        name = pool[name_idx][1] if pool[name_idx][0] == "utf8" else ""
+        i += 6
+        attrs = struct.unpack(">H", raw[i:i + 2])[0]
+        i += 2
+        for _ in range(attrs):
+            attr_name = pool[struct.unpack(">H", raw[i:i + 2])[0]][1]
+            size = struct.unpack(">I", raw[i + 2:i + 6])[0]
+            if name == "<clinit>" and attr_name == "Code":
+                body = raw[i + 6:i + 6 + size]
+                code = body[8:8 + struct.unpack(">I", body[4:8])[0]]
+            i += 6 + size
+    if not code:
+        return 0
+
+    for idx, ent in pool.items():
+        if ent[0] != "ref" or ent[1] != _FIELD_REF:
+            continue
+        cls = pool[ent[2]]
+        if cls[0] != "idx" or cls[1] not in pool or pool[cls[1]][1] != owner:
+            continue
+        nat = pool[ent[3]]
+        if nat[0] != "nat" or pool[nat[1]][1] != field:
+            continue
+        needle = bytes((0xB3, idx >> 8, idx & 0xFF))    # putstatic
+        pos = code.find(needle)
+        while pos >= 0:
+            if pos >= 3 and code[pos - 3] == 0x11:      # sipush
+                return struct.unpack(">h", code[pos - 2:pos])[0]
+            if pos >= 2 and code[pos - 2] == 0x10:      # bipush
+                return struct.unpack(">b", code[pos - 1:pos])[0]
+            if pos >= 2 and code[pos - 2] == 0x12:      # ldc（整数常量在池里）
+                const = pool.get(code[pos - 1])
+                if const and const[0] == "num":
+                    return struct.unpack(">i", const[1])[0]
+            if pos >= 1 and 0x02 <= code[pos - 1] <= 0x08:   # iconst_<n>
+                return code[pos - 1] - 3
+            pos = code.find(needle, pos + 1)
+    return 0
+
+
+def _compiled_build(zf):
+    """`Version.class` 里 build 的编译期初值；读不到 / 是 0 都返回空串。"""
     try:
-        entry = zf.getinfo(MOD_FILE)
-        if entry.file_size > 64 * 1024:
-            return empty
-        raw = zf.read(MOD_FILE).decode("utf-8", "replace")
+        value = _clinit_int(zf.read(_VERSION_CLASS), "mindustry/core/Version", "build")
+    except (KeyError, OSError, RuntimeError, ValueError, struct.error, IndexError):
+        return ""
+    return str(value) if value > 0 else ""
+
+
+def read_fork_info(zf):
+    """从已打开的 jar 里读改端身份，四个字段。
+
+    `mod` / `modVersion` / `minGameVersion` 来自 mod.hjson（读不到就空串；
+    真样本只有 ~170 B，超过 64 KiB 的不猜）；`upstream` 来自 Version.class 的
+    `<clinit>`（官方包为 0 → 空串）。调用方拿 `modVersion` 判「这是不是改端」，
+    拿 `upstream` 判「它有没有把上游版本编译期固化」。
+    """
+    out = {"mod": "", "modVersion": "", "minGameVersion": "", "upstream": ""}
+    try:
+        if zf.getinfo(MOD_FILE).file_size <= 64 * 1024:
+            out.update(_read_mod_hjson(zf.read(MOD_FILE).decode("utf-8", "replace")))
     except (KeyError, OSError, RuntimeError, zipfile.BadZipFile, ValueError):
-        return empty
-    return _read_mod_hjson(raw)
+        pass
+    out["upstream"] = _compiled_build(zf)
+    return out
 
 
 def inspect_package(path):
@@ -289,7 +424,7 @@ def _inspect_instance(zf, infos, names, info):
     # modVersion / minGameVersion 是 fork 的自我声明，老包没有这几个键，
     # 取到空串就按官方包显示（与 jarImport 那侧同一套回落）。
     for key in ("build", "modifier", "number", "type",
-                "mod", "modVersion", "minGameVersion"):
+                "mod", "modVersion", "minGameVersion", "upstream"):
         info[key] = str(meta.get(key) or "")
     info["ok"] = True
     return info
@@ -361,6 +496,11 @@ def version_text(info, prefix="v", sep=" "):
     core = build if build not in ("", "0", "-1") else str(info.get("number") or "").strip()
     if core in ("", "0", "-1"):
         return ""
+    if not _looks_like_version(core):
+        # 自定义构建：Mindustry 在 version.properties 里写 `build = custom build`
+        # （gradle 默认值），它的 buildString() 也就回 `custom`。那不是版本号，
+        # 加 `v` 前缀、再拼上通道会造出 `vcustom build alpha` 这种东西。
+        return "custom"
     modifier = str(info.get("modifier") or "").strip()
     # 正式版不缀 modifier：用户要看的是版本，不是「它属于 release 通道」
     if modifier and modifier != "release":
@@ -424,6 +564,12 @@ def upstream_version(info):
     if not info:
         return ""
     shown = version_text(info, prefix="", sep="-")
+    # 编译期固化的上游：ARC 这类端把 version.properties 的 build 换成了自己的
+    # 构建号，真正的上游版本只剩 Version.class 里的常量。它和显示版本不同，
+    # 就是「端把自己的版本号挪走了」的确定性证据。
+    baked = _usable_build(info.get("upstream"))
+    if baked and baked != shown:
+        return baked
     base = _usable_build(info.get("build"))
     if not base:
         fallback = str(info.get("minGameVersion") or "").strip()

@@ -6,8 +6,6 @@
     settings&a&b&c.value_changed
     ↑ 点链（`&` 往上一段的宿主点下找）    ↑ 条目的 value_changed 信号成员
 
-`$` 不是有效分隔符（历史写法，已从解析里删掉）。
-
 被装饰的函数就是回调；不需要手动 connect，也不用管 BSignal 在哪。
 """
 

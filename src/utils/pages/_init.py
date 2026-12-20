@@ -15,7 +15,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """
 
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QScrollArea, QWidget
 
 from ..events import events
 from src.BMLCore import registrar
@@ -130,6 +130,8 @@ class Page():
         shell.right.setCurrentWidget(self.right)
         shell.left.setFixedWidth(self.left.width_)
         shell.right.setFixedWidth(self.right.width_)
+        for area in self.main.findChildren(QScrollArea):
+            area.verticalScrollBar().setValue(0)
 
     def click(self):
         self.btn.click()
@@ -143,3 +145,6 @@ class Page():
 
         cls_right = self.Right if hasattr(self, 'Right') else Rightw
         self.right = cls_right(self)
+        from ..themeScope import theme_scope
+        for root in (self.left, self.main, self.right):
+            theme_scope.register(root)

@@ -77,7 +77,6 @@
 
 
 
-    "core.wid.top.close": "Close",
     "core.wid.closeAsk.title": "Close launcher",
     "core.wid.closeAsk.tip": "Hide it to the tray, or quit the launcher? Tick “Save to settings” below to stop asking.",
     "core.wid.closeAsk.tray": "Hide to tray",
@@ -179,13 +178,17 @@
     "core.wid.pages.downloadList.active": "Downloading",
     "core.wid.pages.downloadList.paused": "Paused",
     "core.wid.pages.downloadList.pending": "Pending",
-    "core.wid.pages.downloadList.pause": "Pause",
-    "core.wid.pages.downloadList.resume": "Resume",
-    "core.wid.pages.downloadList.cancel": "Cancel",
     "core.wid.pages.downloadList.continue": "Continue",
-    "core.wid.pages.downloadList.delete": "Delete",
 
     "core.wid.pages.game": "Game",
+    "core.wid.pages.game.addGroup": "Add group",
+    "core.wid.pages.game.addGroup.tip": "New group name",
+    "core.wid.pages.game.addGroup.empty": "Group name cannot be empty",
+    "core.wid.pages.game.addGroup.reserved": "Names starting with <:| or ending with |:> are reserved",
+    "core.wid.pages.game.addGroup.dup": "A group with that name already exists",
+    "core.wid.pages.game.renameGroup": "Rename group",
+    "core.wid.pages.game.delGroup": "Delete group",
+    "core.wid.pages.game.delGroup.tip": "Delete the selected groups? Their instances move back to Default:",
     "core.wid.pages.gameManager": "Manage",
 
     "core.wid.pages.gameManage.java.follow": "Follow Global",
@@ -211,6 +214,7 @@
 
     "core.wid.pages.setting.launcher.general": "General",
     "core.wid.pages.setting.launcher.general.close": "On closing the window",
+    "core.wid.pages.setting.launcher.general.autoStart": "Start with Windows",
 
     "core.wid.pages.setting.launcher.java": "Global Java",
     "core.wid.pages.setting.launcher.java.select": "Select Java",
@@ -219,7 +223,6 @@
     "core.wid.pages.setting.launcher.java.add": "Add Java",
     "core.wid.pages.setting.launcher.java.add.ok": "Java $1 recognized",
 
-    "core.tray.menu.close": "Close",
 
     "core.github.token":       "GitHub\n\n--Core API--\nRemaining:$1\nReset:$2\n--Search API--\nRemaining:$3\nReset:$4",
     "core.github.token.none":  "GitHub\nNot logged in. Log in to get more\nsearch requests\n\n--Core API--\nRemaining:$1\nReset:$2\n--Search API--\nRemaining:$3\nReset:$4",
@@ -258,10 +261,15 @@
     "core.github.settings.latencyError": "Request failed: $1",
 
 
+    "core.text.resume": "Resume",
+    "core.text.pause": "Pause",
+    "core.text.close": "Close",
+    "core.text.delete": "Delete",
     "core.text.cancel": "Cancel",
     "core.text.yes": "OK",
     "core.text.done": "Done",
     "core.text.return": "Back",
+    "core.text.all": "All",
     "core.text.default": "Default",
     "core.text.basedOn": " (based on $1)",
     "core.text.save": "Save",

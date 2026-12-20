@@ -45,6 +45,7 @@ class ThemeService(QObject):
             self._light = bool(raw)
             self._name = "light" if self._light else "dark"
         self._applied = False
+        self.revision = 0
 
     @property
     def light(self):
@@ -70,6 +71,7 @@ class ThemeService(QObject):
         self._light = bool(light)
         self._name = str(name) if name else ("light" if self._light else "dark")
         self._applied = True
+        self.revision += 1
         try:
             self.changed.emit(self._light)
             self.name_changed.emit(self._name)

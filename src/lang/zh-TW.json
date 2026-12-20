@@ -77,7 +77,6 @@
 
 
 
-    "core.wid.top.close": "關閉",
     "core.wid.closeAsk.title": "關閉啟動器",
     "core.wid.closeAsk.tip": "要隱藏到系統匣，還是直接結束啟動器？勾選下面的「儲存到設定」，之後就不再詢問。",
     "core.wid.closeAsk.tray": "隱藏到系統匣",
@@ -179,13 +178,17 @@
     "core.wid.pages.downloadList.active": "下載中",
     "core.wid.pages.downloadList.paused": "已暫停",
     "core.wid.pages.downloadList.pending": "待續傳",
-    "core.wid.pages.downloadList.pause": "暫停",
-    "core.wid.pages.downloadList.resume": "繼續",
-    "core.wid.pages.downloadList.cancel": "取消",
     "core.wid.pages.downloadList.continue": "續傳",
-    "core.wid.pages.downloadList.delete": "刪除",
 
     "core.wid.pages.game": "遊戲",
+    "core.wid.pages.game.addGroup": "新增分組",
+    "core.wid.pages.game.addGroup.tip": "新分組名稱",
+    "core.wid.pages.game.addGroup.empty": "分組名不能為空",
+    "core.wid.pages.game.addGroup.reserved": "以 <:| 或 |:> 開頭結尾的名稱是保留識別碼，換一個",
+    "core.wid.pages.game.addGroup.dup": "已存在同名分組，換個名字",
+    "core.wid.pages.game.renameGroup": "重新命名分組",
+    "core.wid.pages.game.delGroup": "刪除分組",
+    "core.wid.pages.game.delGroup.tip": "刪除所選分組？組裡的實例會移回預設分組：",
     "core.wid.pages.gameManager": "遊戲管理",
 
     "core.wid.pages.gameManage.java.follow": "跟隨全域",
@@ -211,6 +214,7 @@
 
     "core.wid.pages.setting.launcher.general": "一般",
     "core.wid.pages.setting.launcher.general.close": "關閉視窗時",
+    "core.wid.pages.setting.launcher.general.autoStart": "開機啟動",
 
     "core.wid.pages.setting.launcher.java": "全域 Java",
     "core.wid.pages.setting.launcher.java.select": "選擇 Java",
@@ -219,7 +223,6 @@
     "core.wid.pages.setting.launcher.java.add": "新增Java",
     "core.wid.pages.setting.launcher.java.add.ok": "已識別 Java $1",
 
-    "core.tray.menu.close": "關閉",
 
     "core.github.token":       "GitHub\n\n--核心API--\n剩餘次數:$1\n重置時間:$2\n--搜尋API--\n剩餘次數:$3\n重置時間:$4",
     "core.github.token.none":  "GitHub\n未登入，登入後可取得更多\n搜尋次數\n\n--核心API--\n剩餘次數:$1\n重置時間:$2\n--搜尋API--\n剩餘次數:$3\n重置時間:$4",
@@ -258,10 +261,15 @@
     "core.github.settings.latencyError": "請求失敗: $1",
 
 
+    "core.text.resume": "繼續",
+    "core.text.pause": "暫停",
+    "core.text.close": "關閉",
+    "core.text.delete": "刪除",
     "core.text.cancel": "取消",
     "core.text.yes": "確定",
     "core.text.done": "完成",
     "core.text.return": "返回",
+    "core.text.all": "全部",
     "core.text.default": "預設",
     "core.text.basedOn": "（基於 $1）",
     "core.text.save": "儲存",

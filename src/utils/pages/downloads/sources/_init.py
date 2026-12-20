@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """下载源基类 Template：三个源共用，页面本体在 ../game.py。"""
 
-import copy, json, os, webbrowser
+import copy, hashlib, json, os, re, time, webbrowser
 from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QIcon, QPixmap, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTextBrowser, QVBoxLayout,
@@ -24,6 +24,7 @@ from src.utils.utils import (_apply_md_image, change_color, md_to_html,
 from src.utils.pages._init import open_overlay
 from src.utils.resources import ACT_EYE, ACT_EYE_OFF, BTN_DOWNLOAD, FILE_GENERIC, TBT_CLOSE
 from src.utils.registry import Box, registry
+from src.utils.mdtResourceLibrary import resourceLibrary
 
 
 _FIELDS = {
@@ -33,6 +34,10 @@ _FIELDS = {
     "core.repoInfo": {'attr': 'btn_repoInfo'},
     "core.link": {'attr': 'btn_link'}
 }
+
+
+# 当前页发起的下载任务；QDownloader 自己保活，这里只负责收尾引用。
+_ACTIVE_DOWNLOADS = []
 
 
 def unpack_box(parent, text=None, icon=None):
@@ -66,6 +71,8 @@ class Template(QWidget):
     introUrl = None
     fetch_intro = True
     introReady = Signal(object)
+    # BML-MdtResourceLibrary 里的文件名；None 表示不走镜像库。
+    library_name = None
     # intro 抓取超时（秒），只作用于附加介绍，子类可覆盖
     introTimeout = 10
 
@@ -82,7 +89,9 @@ class Template(QWidget):
         self._action_btns = []
         self.introReady.connect(self._on_intro_ready, Qt.QueuedConnection)
         self._init_wid()
-        events.lang.changed.connect(self.langing)
+        events.lazy_lang(self, self.langing)
+        self._library_token = None
+        self._subscribe_library()
 
     def _init_wid(self):
         self.layout = QVBoxLayout(self)
@@ -97,10 +106,6 @@ class Template(QWidget):
         self.action_bar_layout.setSpacing(5)
         self.action_bar_layout.setAlignment(Qt.AlignLeft)
         self.layout.addWidget(self.action_bar)
-
-        # 统一注册搜索按钮（增量/全量），子类无需重复注册
-        self.add_action_btn("core.wid.pages.download.origin.search", lambda: self.search())
-        self.add_action_btn("core.wid.pages.download.origin.searchAll", lambda: self.searchAll())
 
         # 本地导入：装新实例的第二条路（第一条是下面的下载列表）。
         # 挂在下载页这排而不是主页那颗大按钮下面 —— 主页只留一个主动作；
@@ -303,6 +308,33 @@ class Template(QWidget):
         if isinstance(getattr(self, "data", None), dict):
             self.data["intro"] = text
 
+    def _subscribe_library(self):
+        name = getattr(self, "library_name", None)
+        if not name:
+            return
+        self._library_token = resourceLibrary.subscribe(
+            name, self.tmpPath, self._on_library_data)
+        self.destroyed.connect(self._unsubscribe_library)
+
+    def _unsubscribe_library(self, *_args):
+        if self._library_token is not None:
+            resourceLibrary.unsubscribe(self._library_token)
+            self._library_token = None
+
+    def _on_library_data(self, filename, data, changed):
+        if filename != getattr(self, "library_name", None):
+            return
+        if not isinstance(data, dict):
+            return
+        if changed or not self.data.get("versions"):
+            self.data = data
+            self._on_data_changed()
+
+    def showEvent(self, event):
+        resourceLibrary.attach_window(self.window())
+        resourceLibrary.request_sync()
+        super().showEvent(event)
+
     def _before_search(self):
         pass
 
@@ -388,8 +420,8 @@ class Template(QWidget):
             self.setProperty("wid_","game-card")
             self.setMaximumWidth(600)
             self.init_wid()
-            events.theme.changed.connect(self.lighting)
-            events.lang.changed.connect(self.langing)
+            events.lazy_theme(self, self.lighting)
+            events.lazy_lang(self, self.langing)
 
         def sizeHint(self):
             h = super().sizeHint().height()
@@ -649,7 +681,7 @@ class Template(QWidget):
                 self.setAttribute(Qt.WA_StyledBackground, True)
                 self.setObjectName("item")
                 self.init_wid()
-                events.theme.changed.connect(self.lighting)
+                events.lazy_theme(self, self.lighting)
 
             def set_data(self, data: dict, icon_pixmap=None):
                 self.data = data or {}
@@ -672,8 +704,8 @@ class Template(QWidget):
                     self._tooltip_key = tooltip_key
                     self._is_show = True   # 悬浮 Item 时是否显示该按钮
                     self.init_ui()
-                    events.theme.changed.connect(self.lighting)
-                    events.lang.changed.connect(self.langing)
+                    events.lazy_theme(self, self.lighting)
+                    events.lazy_lang(self, self.langing)
 
                 def init_ui(self):
                     self.setFixedSize(20, 20)
@@ -811,8 +843,8 @@ class Template(QWidget):
             self.lighting(bool(events.settings.get("theme")))
             self._init_name_input()
             self._start_validation()
-            events.theme.changed.connect(self.lighting)
-            events.lang.changed.connect(self.langing)
+            events.lazy_theme(self, self.lighting)
+            events.lazy_lang(self, self.langing)
 
         def init_wid(self):
             self.setFixedSize(320, 190)
@@ -900,7 +932,7 @@ class Template(QWidget):
 
         def langing(self):
             self.btn_ok.setText(events.lang.get("core.text.yes"))
-            self.btn_close.setToolTip(events.lang.get("core.wid.top.close"))
+            self.btn_close.setToolTip(events.lang.get("core.text.close"))
         
         def lighting(self, light: bool):
             # 关闭按钮图标：随主题取色（本页其余控件由全局 qss 控制）
@@ -1061,8 +1093,8 @@ class Template(QWidget):
             self.init_wid()
             self.langing()
             self.lighting(bool(events.settings.get("theme")))
-            events.theme.changed.connect(self.lighting)
-            events.lang.changed.connect(self.langing)
+            events.lazy_theme(self, self.lighting)
+            events.lazy_lang(self, self.langing)
 
         def init_wid(self):
             self.layout = QVBoxLayout(self)
@@ -1257,8 +1289,8 @@ class Template(QWidget):
                 self.init_wid()
                 self.langing()
                 self.lighting(bool(events.settings.get("theme")))
-                events.theme.changed.connect(self.lighting)
-                events.lang.changed.connect(self.langing)
+                events.lazy_theme(self, self.lighting)
+                events.lazy_lang(self, self.langing)
 
             def init_wid(self):
                 self.layout = QHBoxLayout(self)

@@ -73,8 +73,8 @@ class ImportJar(QWidget):
         self.lighting(bool(events.settings.get("theme")))
         self._refresh()
         # 总线补主题会立刻回调一次 lighting，所以必须放在控件建好之后
-        events.theme.changed.connect(self.lighting)
-        events.lang.changed.connect(self.langing)
+        events.lazy_theme(self, self.lighting)
+        events.lazy_lang(self, self.langing)
 
     # ---------- 界面 ----------
 
@@ -182,7 +182,7 @@ class ImportJar(QWidget):
     def langing(self):
         lang = events.lang
         self.title.setText(lang.get("core.wid.pages.importJar.title"))
-        self.btn_close.setToolTip(lang.get("core.wid.top.close"))
+        self.btn_close.setToolTip(lang.get("core.text.close"))
         self.btn_pick.setText(lang.get("core.wid.pages.importJar.pick"))
         self.file.setPlaceholderText(lang.get("core.wid.pages.importJar.file"))
         self.input.setPlaceholderText(lang.get("core.wid.pages.importJar.name"))

@@ -26,50 +26,13 @@ class MindustryX(Template):
     page_size = 100
     cache_categories = {"alpha"}
     fetch_intro = False
+    library_name = "mindustryx.json"
 
     def __init__(self, parent=None, text=None, icon=None):
+        self.tmpPath = getPath(f"BML/cache/BMLLib/mdtCore/{self.cache_name}")
         self.classs = {}
         super().__init__(parent, text, icon)
-        self.init_wid()
         self.setClasss()
-
-    def init_wid(self):
-        # beta 提示：mindustryX 的 beta 为时效性版本，不写入缓存
-        self.betaTips = QWidget()
-        self.betaTips.setStyleSheet(
-            "QWidget#betaTips{"
-            "background-color: rgba(255, 255, 0, 50);"
-            "border: 1px solid orange;"
-            "border-radius: 4px;"
-            "}"
-        )
-        self.betaTips.setObjectName("betaTips")
-        bt_l = QHBoxLayout(self.betaTips)
-        bt_l.setContentsMargins(8, 6, 8, 6)
-        bt_l.setSpacing(8)
-
-        self.betaTipsIcon = QLabel()
-        self.betaTipsIcon.setFixedSize(20, 20)
-        self.betaTipsIcon.setScaledContents(True)
-        bt_l.addWidget(self.betaTipsIcon, 0, Qt.AlignTop)
-
-        self.betaTipsText = QLabel()
-        self.betaTipsText.setProperty("wid", "text")
-        self.betaTipsText.setStyleSheet("font-size: 12px;")
-        self.betaTipsText.setWordWrap(True)
-        bt_l.addWidget(self.betaTipsText, 1)
-
-        self.betaTips.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
-        self.betaTips.setMaximumWidth(600)
-        try:
-            self.betaTipsIcon.setPixmap(change_color(getPath(ACT_TIPS), QColor(255,165,0)).pixmap(QSize(18,18)))
-        except Exception:
-            pass
-        self.betaTipsText.setText(events.lang.get("core.wid.pages.download.mindustryx.betaTips"))
-
-    def langing(self):
-        super().langing()
-        self.betaTipsText.setText(events.lang.get("core.wid.pages.download.mindustryx.betaTips"))
 
     def _before_search(self):
         for w in self.classs.values():
@@ -101,19 +64,6 @@ class MindustryX(Template):
         icon_full = getPath(self.iconPath)
         if os.path.exists(icon_full):
             icon_pixmap.load(icon_full)
-        # insert beta tip above the first class panel
-        try:
-            # remove existing if present
-            if getattr(self, 'betaTips', None) and self.betaTips.parent() is not None:
-                try:
-                    self.scroll_layout.removeWidget(self.betaTips)
-                except Exception:
-                    pass
-            if getattr(self, 'betaTips', None):
-                self.scroll_layout.insertWidget(0, self.betaTips, 0)
-        except Exception:
-            pass
-
         for i, j in self.data["versions"].items():
             clss = self.Classs(self)
             display_name = events.lang.get(f"core.wid.pages.download.{i}")
@@ -144,4 +94,3 @@ class MindustryX(Template):
             "gameLinear": game_link,
             "assets": assets,
         }
-

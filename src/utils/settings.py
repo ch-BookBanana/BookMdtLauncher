@@ -79,6 +79,7 @@ DEFAULT_SCHEMA = {
     "theme": 0,
     "maxLogNum": 50,
     "closeByTray": None,
+    "autoStart": False,
     "defaultGame": None,
     "javaPath": None,
     "github": {
@@ -103,7 +104,11 @@ DEFAULT_SCHEMA = {
     },
     "javaPaths": [],
     "gameList": {"<:|default|:>": []},
-    "disabledPlugins": []
+    "disabledPlugins": [],
+    "resourceLibrary": {
+        "lastSync": 0,
+        "interval": 300,
+    }
 }
 
 
@@ -511,6 +516,10 @@ class Settings(MutableMapping):
             return issues
         for key, value in file_settings.items():
             if key not in default:
+                # gameList 的键是用户分组名，不能按默认 schema 的键集合丢弃。
+                if path == "gameList." and isinstance(value, list) and all(
+                        isinstance(x, str) for x in value):
+                    default[key] = value
                 continue
             cur = default[key]
             if isinstance(cur, dict):
@@ -657,8 +666,8 @@ class AskClose(QWidget):
             self.init_wid()
             self.langing()
             self.lighting(bool(events.settings.get("theme")))
-            events.theme.changed.connect(self.lighting)
-            events.lang.changed.connect(self.langing)
+            events.lazy_theme(self, self.lighting)
+            events.lazy_lang(self, self.langing)
 
         def init_wid(self):
             self.setFixedSize(self.WIDTH, self.HEIGHT)
@@ -760,7 +769,7 @@ class AskClose(QWidget):
             self.title.setText(events.lang.get(self.TITLE_KEY))
             self.tip.setText(events.lang.get(self.TIP_KEY))
             self.btn_ok.setText(events.lang.get("core.text.yes"))
-            self.btn_close.setToolTip(events.lang.get("core.wid.top.close"))
+            self.btn_close.setToolTip(events.lang.get("core.text.close"))
 
         def lighting(self, light):
             # 关闭按钮图标随主题取色（面板其余部分交给全局 qss）

@@ -90,6 +90,7 @@ class GithubAPI(QObject):
     timesreset = Signal(str)
     authChanged = Signal()
     authExpired = Signal()
+    loginCompleted = Signal()
     deviceCode = Signal(str, str)
 
     def __init__(self, auth=None):
@@ -302,6 +303,7 @@ class GithubAPI(QObject):
             if gh is not None:
                 gh["useful"] = None
         self.authChanged.emit()
+        self.loginCompleted.emit()
         return True, "", blob
 
     def cancel_authorize(self):
@@ -481,6 +483,8 @@ class GithubAPI(QObject):
             return
         gh["useful"] = None
         gh["user"] = {"name": None, "headurl": None}
+        # 退出也要让顶栏/设置面板从头像切回未登录态；authExpired 只留给失效。
+        self.authChanged.emit()
 
     def checkConnection(self):
         """测试到 GitHub 的网络延迟（不消耗 API 次数）。"""

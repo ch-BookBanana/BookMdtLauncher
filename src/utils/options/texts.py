@@ -25,7 +25,7 @@ class Title(QWidget):
         self.parent = parent
         self.text_ = text
         self.init_wid()
-        events.lang.changed.connect(self.langing)
+        events.lazy_lang(self, self.langing)
 
     def init_wid(self):
         self.setFixedHeight(40)

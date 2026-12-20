@@ -29,6 +29,25 @@ QWidget[wid="card"] {
     background: rgb(43, 43, 43);
     border-radius: 8px;
 }
+/* 游戏页实例卡片：比正文底色浅一档，靠描边和圆角分层 */
+QWidget[wid="gamecard"] {
+    background: rgb(55, 55, 55);    /* c2：在 c1 滚动区上分层 */
+    border-radius: 8px;
+}
+/* 卡片里的两行字：走 wid，不用控件级样式表（那会把规则铺给子控件） */
+QLabel[wid="cardtitle"] {
+    background: transparent;
+    border: none;
+    color: rgb(255, 255, 255);
+    font-size: 14px;
+    font-weight: 600;
+}
+QLabel[wid="cardsub"] {
+    background: transparent;
+    border: none;
+    color: rgb(175, 175, 175);
+    font-size: 12px;
+}
 /* 纯布局容器：不画自己的底，露出宿主面板。
    上面那条 QWidget 规则会把每一层裸 QWidget 都刷成 rgb(43,43,43)，
    于是浮层里「文件行」「按钮行」比面板深一档，行内的透明按钮再把这块
@@ -179,7 +198,7 @@ QLineEdit[wid="input"] {
     padding: 2px 8px;
 }
 QLineEdit[wid="input"]:focus {
-    border: 1px solid rgb(110, 65, 151);
+    border: 1px solid #f0b731;
 }
 QProgressBar[wid="progress"] {
     background: rgb(43, 43, 43);

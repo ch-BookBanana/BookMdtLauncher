@@ -58,7 +58,7 @@ class DlListPage(QWidget):
         self._last_java_paused = None   # 检测循环上次看到的 Java 暂停状态（变化时记日志）
         self.init_ui()
         self.langing()
-        events.lang.changed.connect(self.langing)
+        events.lazy_lang(self, self.langing)
         # 初始化时立即扫描一次，随后周期刷新
         self._timer = QThTimer.taskP(1000, self._snapshot_tasks, result_callback=self._render_items)
         QThTimer.task(0, self._snapshot_tasks, result_callback=self._render_items)
@@ -355,15 +355,15 @@ class DlListPage(QWidget):
             if task_info.get("kind") == "active":
                 if task_info.get("paused"):
                     self.status_label.setText(events.lang.get("core.wid.pages.downloadList.paused"))
-                    self.btn_primary.setText(events.lang.get("core.wid.pages.downloadList.resume"))
+                    self.btn_primary.setText(events.lang.get("core.text.resume"))
                 else:
                     self.status_label.setText(events.lang.get("core.wid.pages.downloadList.active"))
-                    self.btn_primary.setText(events.lang.get("core.wid.pages.downloadList.pause"))
-                self.btn_secondary.setText(events.lang.get("core.wid.pages.downloadList.cancel"))
+                    self.btn_primary.setText(events.lang.get("core.text.pause"))
+                self.btn_secondary.setText(events.lang.get("core.text.cancel"))
             else:
                 self.status_label.setText(events.lang.get("core.wid.pages.downloadList.pending"))
                 self.btn_primary.setText(events.lang.get("core.wid.pages.downloadList.continue"))
-                self.btn_secondary.setText(events.lang.get("core.wid.pages.downloadList.delete"))
+                self.btn_secondary.setText(events.lang.get("core.text.delete"))
             self._update_buttons()
 
         def _connect_task_signals(self):

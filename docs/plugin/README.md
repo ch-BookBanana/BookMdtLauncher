@@ -68,11 +68,18 @@ class Hello(BMLPlugin):
 - **想写完整插件（依赖、设置、信号、资源）** → 从[目录与清单](一.插件基础/1.%20目录与清单.md)按顺序读
 - **调试加载失败** → [加载失败与停用](一.插件基础/8.%20加载失败与停用.md)
 
-## 当前状态
+## 接口约定
 
-- 插件 API 正在从 v2 迁到 v3（万物皆 BType + 点体系）
-- 新写的插件请用 v3 写法（`register()` / `add()` / `generator(...)`）
-- v2 旧写法（`@registrar(...).add(...)`）仍能跑，属过渡期，文档里会标明
+两套存储，分工固定：
+
+| 你要放的 | 放哪儿 | 写法 |
+| --- | --- | --- |
+| 服务与值：日志、翻译、主题、设置、自己的点 | btypes 点图 | `register()` / `register("core/log")` |
+| 宿主界面扩展点：页面、浮层、托盘、下载源、设置分组 | `registry`（`utils/registry.py`） | `@registrar("core/pages").add(...)` |
+
+- 界面扩展点要构造控件、要覆盖栈、卸载后要按名字对账，那套机器在 `registry` 里；
+  **`register()` 拿不到它们**，加页面请照[扩展点](二.主程序扩展点/README.md)的写法。
+- `registrar(...)` 解析不到时**直接报错**，错误里写明该查 btypes 还是 `registry`。
 - 主题 / 语言变化用 `@registrar("core/theme.changed").connect()` /
   `@registrar("core/lang.changed").connect()` 订阅；取色用 `core/theme`
   （角色名见[内置服务](一.插件基础/7.%20内置服务.md)）
