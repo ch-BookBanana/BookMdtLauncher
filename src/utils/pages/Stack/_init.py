@@ -30,6 +30,8 @@ class FloatingStack(QWidget):
         self.parent = parent
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.init_wid()
+        from src.utils.themeScope import theme_scope
+        theme_scope.register(self)
         self.refresh()
 
     def init_wid(self):
