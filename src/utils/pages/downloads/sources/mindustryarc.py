@@ -1,9 +1,15 @@
 # -*- coding: utf-8 -*-
 """MindustryARC 下载源（登记在 core/download.sources）。"""
 
+import copy
+import os
+
+from PySide6.QtGui import QPixmap
+
+from src.utils.resources import ICON_MDTARC
 from src.BMLCore import registrar
-from src.utils.pages.downloads.sources._init import *   # noqa: F401,F403
-from src.utils.pages.downloads.sources._init import Template
+from src.utils.path_utils import getPath
+from ._init import Template
 
 
 @registrar("core/download.sources").add("mindustryarc")
@@ -16,7 +22,6 @@ class MindustryARC(Template):
     cache_name  = "mindustryarc.json"
 
     def __init__(self, parent=None, text=None, icon=None):
-        self.tmpPath = getPath(f"BML/cache/search/games/{self.cache_name}")
         self.classs = {}
         super().__init__(parent, text, icon)
         self.scroll_layout.setContentsMargins(1, 1, 1, 1)
@@ -57,19 +62,8 @@ class MindustryARC(Template):
 
     def classify(self, back):
         time_raw = back.get("published_at")
-        assets_raw = back.get("assets", [])
-        # 游戏包只匹配 Desktop 资产
-        game_link = next(
-            (a.get("browser_download_url")
-                for a in assets_raw
-                if "Desktop" in a.get("name", "")),
-            None
-        )
-        assets = {
-            a["name"]: {"name": a["name"], "linear": a.get("browser_download_url")}
-            for a in assets_raw
-            if a.get("name") and a.get("browser_download_url")
-        }
+        assets = self.release_assets(back)
+        game_link = self.client_url(assets)
         # 如果没有任何可下载的编译包，则跳过该 release（不显示、不缓存）
         if not assets:
             return {

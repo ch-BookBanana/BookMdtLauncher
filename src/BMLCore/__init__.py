@@ -125,10 +125,6 @@ class _DualScope:
         return deco
 
     def emit(self, *args):
-        raise TypeError(
-            'registrar(...).emit() 已收紧；运行期请用 register("路径").emit(...)')
-
-    def emit(self, *args):
         try:
             target, _name = self._v3()
         except Exception:

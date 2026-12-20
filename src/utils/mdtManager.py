@@ -16,6 +16,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """
 
 import shutil
+import tempfile
 
 from PySide6.QtCore import QObject, Signal, Qt
 from PySide6.QtGui import QPixmap
@@ -121,15 +122,16 @@ def _settings_decode_modified_utf8(raw):
     非法字节序列退化成 U+FFFD，不抛异常 —— 设置文件里不该出现，真出现了也没必要
     为它整份读取失败。
     """
-    out = bytearray()
+    # 先拼字符。两字节序列表示的码点可能大于 255，也不能当成单个 UTF-8 字节。
+    out = []
     i, n = 0, len(raw)
     while i < n:
         c = raw[i]
         if c < 0x80:
-            out.append(c)
+            out.append(chr(c))
             i += 1
         elif (c & 0xE0) == 0xC0 and i + 1 < n:
-            out.append(((c & 0x1F) << 6) | (raw[i + 1] & 0x3F))
+            out.append(chr(((c & 0x1F) << 6) | (raw[i + 1] & 0x3F)))
             i += 2
         elif (c & 0xF0) == 0xE0 and i + 2 < n:
             cp = ((c & 0x0F) << 12) | ((raw[i + 1] & 0x3F) << 6) | (raw[i + 2] & 0x3F)
@@ -140,11 +142,11 @@ def _settings_decode_modified_utf8(raw):
                 if 0xDC00 <= lo < 0xE000:
                     cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
                     i += 3
-            out.extend(chr(cp).encode("utf-8"))
+            out.append("\ufffd" if 0xD800 <= cp < 0xE000 else chr(cp))
         else:
-            out.extend(b"\xef\xbf\xbd")
+            out.append("\ufffd")
             i += 1
-    return out.decode("utf-8", "replace")
+    return "".join(out)
 
 
 def _settings_encode_utf(text):
@@ -522,12 +524,13 @@ class mdtManager(QObject):
         setData(subdir_name, ["icon_path"], icon_path) 等价于旧的 _write_icon_path。
         成功返回 True，失败（文件缺失/磁盘错误）返回 False 且不抛异常。
         """
-        bml_path = getPath(f"BML/.Mindustrys/{subdir_name}/BML.json")
+        bml_path = os.path.join(cls.base_dir, subdir_name, "BML.json")
         try:
             with open(bml_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if not isinstance(data, dict):
-                data = {}
+                return False
+            keys = _key_path(keys)
             node = data
             for k in keys[:-1]:
                 child = node.get(k)
@@ -536,8 +539,8 @@ class mdtManager(QObject):
                     node[k] = child
                 node = child
             node[keys[-1]] = value
-            with open(bml_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, separators=(',', ':'), ensure_ascii=False)
+            from .settings import atomic_write_json
+            atomic_write_json(bml_path, data)
             return True
         except Exception as exc:
             _log.debug(f"setData({subdir_name}, {keys}) failed: {exc!r}")
@@ -602,17 +605,20 @@ class mdtManager(QObject):
         main = os.path.join(cls.getDataFolder(subdir_name, "data"), cls.SETTINGS_FILE_NAME)
         if for_write:
             return main
-        if os.path.isfile(main):
-            return main
         legacy = os.path.join(cls.getDataRoot(subdir_name), cls.SETTINGS_FILE_NAME)
-        if os.path.isfile(legacy):
-            return legacy
+        # isfile 会把权限错误也当作不存在，不能据此回退到较旧的设置。
+        for path in (main, legacy):
+            try:
+                os.stat(path)
+            except FileNotFoundError:
+                continue
+            return path
         return main
 
     @classmethod
     def _settings_block(cls, subdir_name):
         """读 BML.json 里的 mdtData 块，读不到/结构不对返回 None。"""
-        bml_path = getPath(f"BML/.Mindustrys/{subdir_name}/BML.json")
+        bml_path = os.path.join(cls.base_dir, subdir_name, "BML.json")
         try:
             with open(bml_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -703,10 +709,11 @@ class mdtManager(QObject):
             return None
 
     @classmethod
-    def getSettings(cls, subdir_name):
+    def getSettings(cls, subdir_name, *, for_update=False):
         """读该实例的游戏设置，返回 dict（值只有 bool/int/float/str/bytes）。
 
-        读不到（实例名无效、游戏还没启动过、文件损坏）一律返回 {}，不抛异常。
+        普通读取失败仍返回 {}。读后要整表写回时传 for_update=True：
+        缺少设置文件可从 {} 开始，读取失败或解析失败返回 None，调用方必须中止修改。
 
         与 BML.json 的 mdtData 镜像按四态同步，判据是两个指纹：
             binHash  = sha256(settings.bin 原始字节) → 游戏改过盘上文件没
@@ -720,31 +727,32 @@ class mdtManager(QObject):
         镜像里每个键是 [类型码, 值]，所以返回值的类型与文件里完全对应；镜像结构
         看不懂时（旧形状、手改坏了）当它不存在，改从 bin 重建。
 
-        损坏的 settings.bin 会复制一份到 badSettings/ 留证，返回值仍是 {}。
+        损坏的 settings.bin 会复制一份到 badSettings/ 留证。
         """
+        failure = None if for_update else {}
         if not subdir_name:
+            return failure
+        try:
+            path = cls._settings_file(subdir_name)
+            with open(path, "rb") as f:
+                raw = f.read()
+        except FileNotFoundError:
+            # 首次使用或清空了游戏数据，保留 BML.json 中已有的镜像。
             return {}
-        path = cls._settings_file(subdir_name)
-        raw = None
-        if path:
-            try:
-                with open(path, "rb") as f:
-                    raw = f.read()
-            except OSError as exc:
-                _log.debug(f"getSettings({subdir_name}) read failed: {exc!r}")
-                raw = None
-        bin_hash = _settings_hash(raw) if raw is not None else None
+        except OSError as exc:
+            _log.debug(f"getSettings({subdir_name}) read failed: {exc!r}")
+            return failure
+        bin_hash = _settings_hash(raw)
         block = cls._settings_block(subdir_name)
-        mirror, mirror_hash, typed_mirror = None, None, None
+        mirror_hash, typed_mirror = None, None
         if block and isinstance(block.get("data"), dict):
             try:
                 # 镜像必须能解成 [类型码, 值] 才可信；旧形状/手改坏了 → 当没有镜像，
                 # 强制从 bin 重建（绝不用一份看不懂的镜像去写游戏文件）。
                 typed_mirror = _settings_typed_from_mirror(block["data"])
                 mirror_hash = _settings_hash(block["data"])
-                mirror = block["data"]
             except (TypeError, ValueError):
-                mirror, mirror_hash, typed_mirror = None, None, None
+                mirror_hash, typed_mirror = None, None
         # 指纹缺失 = 那份镜像不是本版本写的，不可信 → 一律按 bin 重建。
         # （否则「有 data 但没有 jsonHash」会被误判成冲突，把陈旧镜像当成手改结果供出去。）
         has_prints = bool(isinstance(block, dict)
@@ -755,10 +763,6 @@ class mdtManager(QObject):
         # 两边都对上：镜像就是当前设置的忠实表示，不必解析 bin
         if bin_ok and json_ok:
             return _settings_values(typed_mirror)
-        if raw is None:
-            # 没有 settings.bin：游戏没启动过（或实例数据被清掉）。
-            # 不动 mdtData —— 留下旧镜像比把「还没启动过」写成「设置全空」更可恢复。
-            return {}
         # 只有镜像被改过（bin 没动）：返回镜像现值，既不解析 bin 也不刷新镜像，
         # 更不能替调用方决定要不要写进游戏 —— 那是 setSettings 的事。
         if bin_ok and not json_ok:
@@ -768,7 +772,7 @@ class mdtManager(QObject):
         except ValueError as exc:
             _log.warning(f"getSettings({subdir_name}) settings.bin 损坏: {exc}")
             cls._backup_bad_settings(path)
-            return {}
+            return failure
         # 两边都变过：兜底以镜像为准（不刷新，避免把玩家的手改冲掉）
         if typed_mirror is not None and has_prints and not bin_ok and not json_ok:
             _log.warning(f"getSettings({subdir_name}) bin 与镜像都变过，以镜像为准")
@@ -876,14 +880,7 @@ class mdtManager(QObject):
         png = None
         png_mtime = 0
         png_size = 0
-        bml_path = getPath(f"BML/.Mindustrys/{subdir_name}/BML.json")
-        icon_path = None
-        try:
-            if os.path.isfile(bml_path):
-                with open(bml_path, "r", encoding="utf-8") as f:
-                    icon_path = (json.load(f) or {}).get("icon_path")
-        except (OSError, ValueError, TypeError):
-            pass
+        icon_path = cls._read_icon_path(subdir_name)
         # icon_path 为 null/空 → 写回默认图标
         if not icon_path:
             icon_path = cls.DEFAULT_ICON
@@ -897,7 +894,7 @@ class mdtManager(QObject):
             png = getPath(cls.DEFAULT_ICON)
         # 子目录 icon.png 存在则优先
         try:
-            png_path = getPath(f"BML/.Mindustrys/{subdir_name}/icon.png")
+            png_path = os.path.join(cls.base_dir, subdir_name, "icon.png")
             if os.path.isfile(png_path):
                 png = png_path
                 png_mtime = os.path.getmtime(png_path)
@@ -947,14 +944,7 @@ class mdtManager(QObject):
         检测到变化时 emit on_game_changed({"type": "iconChanged", "game": ...})；
         QPixmaps 缓存的失效由主线程收到事件后处理（GUI 资源禁止跨线程操作）。"""
         for mdt in self.getMdts():
-            bml_path = getPath(f"BML/.Mindustrys/{mdt}/BML.json")
-            icon_path = None
-            try:
-                if os.path.isfile(bml_path):
-                    with open(bml_path, "r", encoding="utf-8") as f:
-                        icon_path = (json.load(f) or {}).get("icon_path")
-            except (OSError, ValueError, TypeError):
-                pass
+            icon_path = self._read_icon_path(mdt)
             # 处理 null / 无效 icon_path → 写回默认值
             resolved = None
             if icon_path:
@@ -962,12 +952,13 @@ class mdtManager(QObject):
                 if os.path.isfile(cand) and self._is_valid_image(cand):
                     resolved = cand
             if resolved is None:
-                self.setData(mdt, ["icon_path"], self.DEFAULT_ICON)
+                if not self.setData(mdt, ["icon_path"], self.DEFAULT_ICON):
+                    continue
                 self._mdt_msg_cache.pop(mdt, None)
                 self.on_game_changed.emit({"type": "iconChanged", "game": mdt})
                 continue
             # icon.png 存在则优先
-            png_path = getPath(f"BML/.Mindustrys/{mdt}/icon.png")
+            png_path = os.path.join(self.base_dir, mdt, "icon.png")
             png_mtime = 0
             png_size = 0
             if os.path.isfile(png_path):
@@ -1078,40 +1069,36 @@ class mdtManager(QObject):
         return result if result else None
 
     @classmethod
-    def _retrieve_mdt_data(cls, subdir_name):
-        """读取 data.json，与默认值深度合并后写回。"""
-        default_data = {
-            "javaPath": cls.FOLLOW
-        }
-        data_path = os.path.join(cls.base_dir, subdir_name, "BML.json")
-        file_data = {}
-        if os.path.isfile(data_path):
-            try:
-                with open(data_path, "r", encoding="utf-8") as f:
-                    file_data = json.load(f)
-            except Exception:
-                file_data = {}
-        merged = dict(default_data)
-        for key, value in file_data.items():
-            if key not in default_data:
-                # 保留未知字段（name、icon_path 等），避免写回时被清掉
-                merged[key] = value
-                continue
-            if isinstance(default_data[key], dict) and isinstance(value, dict):
-                for sub_key, sub_value in value.items():
-                    if sub_key in default_data[key]:
-                        merged[key][sub_key] = sub_value
-            else:
-                merged[key] = value
-        if merged == file_data:
-            return
+    def _read_icon_path(cls, subdir_name):
         try:
-            os.makedirs(os.path.dirname(data_path), exist_ok=True)
-            with open(data_path, "w", encoding="utf-8") as f:
-                json.dump(merged, f, separators=(',', ':'), ensure_ascii=False)
-        except Exception:
-            pass
+            with open(os.path.join(cls.base_dir, subdir_name, "BML.json"), encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return None
+        icon = data.get("icon_path") if isinstance(data, dict) else None
+        return icon if isinstance(icon, str) else None
 
+    @classmethod
+    def _retrieve_mdt_data(cls, subdir_name):
+        """一次读入 BML.json，保留扩展字段。损坏或暂不可读时保留原文件。"""
+        path = os.path.join(cls.base_dir, subdir_name, "BML.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            data = {}
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        if "javaPath" not in data:
+            data["javaPath"] = cls.FOLLOW
+            try:
+                from .settings import atomic_write_json
+                atomic_write_json(path, data)
+            except (OSError, ValueError) as exc:
+                _log.debug(f"无法补全 {path}: {exc!r}")
+        return data
 
     @classmethod
     def pickJava(cls, javas):
@@ -1144,15 +1131,10 @@ class mdtManager(QObject):
         并立刻重扫一遍候选表再解析：Java 可能是用户中途装上的，沿用旧候选表
         会把“有 Java”当成“没有 Java”，白白多走一趟下载。
         """
-        cls._retrieve_mdt_data(subdir_name)
-        data_path = getPath(os.path.join(cls.base_dir, subdir_name, "BML.json"))
-        data = {}
-        if os.path.isfile(data_path):
-            with open(data_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-
-        # 具体路径失效：改回 follow 写回，并重扫候选表（结果同步回全局 settings）
-        java_path = data["javaPath"]
+        data = cls._retrieve_mdt_data(subdir_name)
+        java_path = data.get("javaPath", cls.FOLLOW)
+        if java_path is not None and not isinstance(java_path, str):
+            java_path = cls.FOLLOW
         if java_path and java_path != cls.FOLLOW and not javaManager.isJava(java_path):
             java_path = cls.FOLLOW
             cls.setData(subdir_name, ["javaPath"], cls.FOLLOW)
@@ -1179,15 +1161,7 @@ class mdtManager(QObject):
         与 getMdtData 的区别：getMdtData 会把 follow / None 解析成具体路径给启动用，
         这里要的是原始值——界面得知道用户当初选的是「跟随全局」还是某个具体 Java。
         """
-        cls._retrieve_mdt_data(subdir_name)
-        data_path = getPath(os.path.join(cls.base_dir, subdir_name, "BML.json"))
-        if not os.path.isfile(data_path):
-            return {}
-        try:
-            with open(data_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {}
+        return cls._retrieve_mdt_data(subdir_name)
 
     # ==================== 实例编辑 ====================
 
@@ -1306,11 +1280,8 @@ class mdtManager(QObject):
            data/ 里的存档 —— 下载页的重名输入框也是这个处理。
         3. **先验后落盘**：inspect_package 认包、inspect_jar 认客户端，验不过
            一个字节都不写进 .Mindustrys。
-        4. **失败不留垃圾**：只清自己新建的目录。已经存在同名目录时 unique_name
-           不会选中它，所以这里的 rmtree 不会碰到别人的数据。
-
-        是实例方法而不是类方法，原因很实在：unique_name / taken_names 要读
-        self.settings["gameList"]，而 settings 是构造时注入的实例字段。
+        4. **失败只清自己的临时目录**：在实例目录同盘暂存，验证完成后整体改名。
+           最后一步撞名就换名重试，不写入、也不清理别的任务创建的目录。
 
         progress 是给界面的 0.0–1.0 进度回调，在调用方线程里被调（导入时是子线程）。
         """
@@ -1322,99 +1293,75 @@ class mdtManager(QObject):
         if not info["ok"]:
             return False, info["error"], None
 
-        self.ensure_dirs()
-        final = self.unique_name(str(name).strip())
-        target = os.path.join(self.base_dir, final)
-        # unique_name 已保证这个名字没被占；但目录也可能刚好在这一瞬间被别的
-        # 进程建出来（两个启动器实例同时导入）。只有「我建的」才允许清理。
-        created = not os.path.isdir(target)
-
-        if info["kind"] == "instance":
-            return self._import_instance(archive_path, final, target, created, progress)
-
+        tmp = None
         try:
-            os.makedirs(target, exist_ok=True)
-            _log.info(f"导入实例 {final}: {archive_path} -> {target}")
-            copy_jar(archive_path, os.path.join(target, "mdt.jar"), progress)
-            # BML.json 走与下载完成同一条路：_retrieve_mdt_data 补默认字段
-            # （javaPath），再写身份与图标。file 里已有的字段会被保留，
-            # 所以顺序反过来也不丢，但先补默认值这步不能省。
-            self._retrieve_mdt_data(final)
-            self.setData(final, ["name"], final)
-            self.setData(final, ["icon_path"], self.DEFAULT_ICON)
-        except Exception as exc:
-            _log.error(f"导入实例失败 {final}: {exc!r}")
-            if created:
-                shutil.rmtree(target, ignore_errors=True)
-            return False, "ioError", None
+            self.ensure_dirs()
+            tmp_root = os.path.join(os.path.dirname(self.base_dir), ".tmp")
+            os.makedirs(tmp_root, exist_ok=True)
+            tmp = tempfile.mkdtemp(prefix="import-", dir=tmp_root)
+            jar = os.path.join(tmp, "mdt.jar")
+            report = None if progress is None else (lambda f: progress(f * 0.95))
+            if info["kind"] == "instance":
+                ok, code = extract_package(archive_path, tmp, report)
+                if not ok:
+                    return False, code, None
+                # 标记只属于导出包，导回实例后不能再参与下一次打包。
+                os.remove(os.path.join(tmp, MANIFEST_NAME))
+            else:
+                copy_jar(archive_path, jar, report)
 
-        # 目录 mtime 变了缓存本来也会失效，但下一次 getMdts 可能就在同一毫秒里，
-        # 这里显式清一次，导入后立刻刷新列表不会看到「少一个」。
-        self.invalidate_cache()
-        return True, None, final
-
-    def _import_instance(self, package, final, target, created, progress):
-        """解一个实例包到 target，返回 ``(ok, code, final_name)``。
-
-        先解到 BML/.tmp 下的临时目录、验过 mdt.jar 再整体搬进 .Mindustrys：
-
-        - 包是坏的（半截下载、压制时漏了 mdt.jar）→ 一个字节都不进实例目录，
-          用户不会看到「列表里多了一个打不开的实例」；
-        - 临时目录与实例目录同盘时，最后的搬运是 rename 而不是复制，几百 MB
-          的包不会因为「搬一次」再等一遍。
-        """
-        tmp_root = getPath("BML/.tmp")
-        tmp = os.path.join(tmp_root,
-                           "import-%x-%x" % (int(time.time() * 1000), os.getpid()))
-        try:
-            os.makedirs(tmp, exist_ok=True)
-        except OSError as exc:
-            _log.error(f"导入实例包失败，建临时目录: {exc!r}")
-            return False, "ioError", None
-
-        try:
-            shard = None if progress is None else (lambda f: progress(f * 0.95))
-            ok, code = extract_package(package, tmp, shard)
-            if not ok:
-                return False, code, None
-
-            # 解出来的客户端再验一遍：标记文件只说「包里有 mdt.jar」，没说
-            # 它是完好的。半截文件、被换成别的东西都在这道拦下。
-            check = inspect_jar(os.path.join(tmp, "mdt.jar"))
+            # 整包预检只读取标记，裸 jar 也可能在预检与拷贝之间被替换。
+            check = inspect_jar(jar)
             if not check["ok"]:
-                _log.error(f"实例包里的 mdt.jar 不合格: {check['error']}")
                 return False, check["error"], None
 
-            os.makedirs(target, exist_ok=True)
-            _log.info(f"导入实例包 {final}: {package} -> {target}")
-            for entry in os.listdir(tmp):
-                if entry == MANIFEST_NAME:
-                    # 标记文件是包的信封，不属于实例内容：留着的话下次导出
-                    # 会把它当普通文件再收一遍，目录里也多一份看不明白的 json
-                    continue
-                shutil.move(os.path.join(tmp, entry), os.path.join(target, entry))
-
-            # 包里的 BML.json 记着导出方的 javaPath —— 那是他自己机器上的
-            # 绝对路径（例如 D:\\JDK\\bin\\java.exe）。原样带过来，接收方一启动
-            # 就是「找不到 Java」。一律改回跟随全局，让它在本地重挑。
-            self._retrieve_mdt_data(final)
-            self.setData(final, ["javaPath"], self.FOLLOW)
-            # 目录名才是这个名字的唯一真相：BML.json 里的旧名会让列表显示
-            # 「我的整合」，目录却叫「我的整合(1)」
-            self.setData(final, ["name"], final)
-            if progress is not None:
-                progress(1.0)
+            final = self._publish_import(tmp, str(name).strip())
+            tmp = None  # 已整体改名成功，正式目录绝不参与失败清理。
         except Exception as exc:
-            _log.error(f"导入实例包失败 {final}: {exc!r}")
-            if created:
-                shutil.rmtree(target, ignore_errors=True)
+            _log.error(f"导入实例失败 {name}: {exc!r}")
             return False, "ioError", None
         finally:
-            # 成功时里面已被搬空，失败时是半截解压物，两种都该清
-            shutil.rmtree(tmp, ignore_errors=True)
+            if tmp is not None:
+                shutil.rmtree(tmp, ignore_errors=True)
 
         self.invalidate_cache()
+        _log.info(f"导入实例 {final}: {archive_path}")
+        if progress is not None:
+            try:
+                progress(1.0)
+            except Exception as exc:
+                # 落盘已成功，进度窗口被关闭不影响结果。
+                _log.debug(f"导入完成通知失败: {exc!r}")
         return True, None, final
+
+    def _publish_import(self, tmp, name):
+        """在暂存目录补齐元数据，再以 Windows 的不覆盖改名操作提交整个实例。"""
+        path = os.path.join(tmp, "BML.json")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (FileNotFoundError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        # 保留插件和旧版本的额外字段，Java 路径必须跟随接收方的全局配置。
+        data["javaPath"] = self.FOLLOW
+        if not isinstance(data.get("icon_path"), str) or not data["icon_path"]:
+            data["icon_path"] = self.DEFAULT_ICON
+
+        taken = self.taken_names()
+        while True:
+            final = self.unique_name(name, taken)
+            target = os.path.join(self.base_dir, final)
+            data["name"] = final
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f, separators=(",", ":"), ensure_ascii=False)
+            try:
+                # Windows 的 os.rename 在目标已存在时抛出 FileExistsError。
+                os.rename(tmp, target)
+                return final
+            except FileExistsError:
+                taken.add(os.path.normcase(final))
 
     class Editor:
         """单个实例的编辑接口（mdtManager.edit(name) 返回，勿直接构造）。
@@ -1625,55 +1572,50 @@ class mdtManager(QObject):
 
     def _checkGame(self):
         mdts = self.getMdts()
-        setting = []
-        for _, value in self.settings["gameList"].items():
-            setting += value.copy()
+        groups = self.settings["gameList"]
+        registered = {name for group in groups.values() for name in group}
+        present = set(mdts)
         for mdt in mdts:
             data = self.getMdtData(mdt, self.settings)
-            # 1. 目录名与 BML.json 的 name 不一致 → 重命名（以目录名为准）
-            old_name = data.get("name", None)
-            if old_name is not None and old_name != mdt:
-                self.on_game_changed.emit({"type": "nameChanged", "game": mdt, "old_name": old_name})
-                self.setData(mdt, ["name"], mdt)
-                # 目录名变了 → 图标来源路径跟着变，基线作废，下次检查静默重建
-                self._icon_check_keys.pop(mdt, None)
-                if mdt in setting:
-                    for _, value in self.settings["gameList"].items():
-                        while old_name in value:
-                            value.remove(old_name)
-                    setting = [v for v in setting if v != old_name]
-                    self.on_game_changed.emit({"type": "deleteGame", "game": old_name})
-                else:
-                    for _, value in self.settings["gameList"].items():
-                        if old_name in value:
-                            value[value.index(old_name)] = mdt
-                    for i, v in enumerate(setting):
-                        if v == old_name:
-                            setting[i] = mdt
-                if self.settings["defaultGame"] == old_name:
-                    self.settings["defaultGame"] = mdt
-            elif old_name is None:
+            old_name = data.get("name")
+            if old_name != mdt:
                 self.setData(mdt, ["name"], mdt)
                 self._icon_check_keys.pop(mdt, None)
-            # 2. 目录存在但不在 gameList → 新游戏
-            if mdt not in setting:
-                self.settings["gameList"].setdefault(self.DEFAULT_GROUP, []).append(mdt)
+                # 复制目录也会带着旧 name。原实例仍在时，新目录应独立登记。
+                if (isinstance(old_name, str) and old_name in registered
+                        and old_name not in present):
+                    if mdt not in registered:
+                        for group in groups.values():
+                            if old_name in group:
+                                group[group.index(old_name)] = mdt
+                        registered.remove(old_name)
+                        registered.add(mdt)
+                        if self.settings["defaultGame"] == old_name:
+                            self.settings["defaultGame"] = mdt
+                        self.on_game_changed.emit({"type": "nameChanged", "game": mdt,
+                                                   "old_name": old_name})
+                    elif self.settings["defaultGame"] == old_name:
+                        self.settings["defaultGame"] = mdt
+            if mdt not in registered:
+                groups.setdefault(self.DEFAULT_GROUP, []).append(mdt)
+                registered.add(mdt)
                 self.on_game_changed.emit({"type": "newGame", "game": mdt})
             # 3. 图片检测：BML.json 的 icon_path 缺失或指向无效图片 → 写回默认并通知
-            icon_path = data.get("icon_path", None)
+            icon_path = data.get("icon_path")
+            if not isinstance(icon_path, str):
+                icon_path = None
             cand = getPath(icon_path) if icon_path and not os.path.isabs(icon_path) else icon_path
             if not (icon_path and os.path.isfile(cand) and self._is_valid_image(cand)):
-                self.setData(mdt, ["icon_path"], self.DEFAULT_ICON)
-                self._icon_check_keys.pop(mdt, None)   # 上面已发事件，别让下个周期重复报
+                if not self.setData(mdt, ["icon_path"], self.DEFAULT_ICON):
+                    continue
+                self._icon_check_keys.pop(mdt, None)
                 self.on_game_changed.emit({"type": "iconChanged", "game": mdt})
         # 4. 在 gameList 但目录已不存在 → 删除
-        for dat in setting:
-            if dat not in mdts:
-                self.on_game_changed.emit({"type": "deleteGame", "game": dat})
-                for _, value in self.settings["gameList"].items():
-                    if dat in value:
-                        value.remove(dat)
-                        break
+        for name in sorted(registered - present):
+            for group in groups.values():
+                while name in group:
+                    group.remove(name)
+            self.on_game_changed.emit({"type": "deleteGame", "game": name})
         # 5. 维护 defaultGame：缺失/失效时回退到第一个有效副本
         self.ensure_default_game()
 

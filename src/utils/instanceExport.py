@@ -107,9 +107,9 @@ def collect(instance_dir, include_data=True, plan=None):
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = os.path.relpath(dirpath, root)
         top = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
-        if not include_data and (top == "data" or top.startswith("data/")):
-            dirnames[:] = []   # 整个 data 子树都不进
-            continue
+        if not include_data and not top:
+            # Windows 保留磁盘上的原始大小写，Data/ 与 data/ 指向同一份游戏数据。
+            dirnames[:] = [name for name in dirnames if name.casefold() != "data"]
         # 整棵剪掉要丢的目录：省掉逐文件判断，也保证空目录不会漏进包
         if plan is not None and dirnames:
             keep = []

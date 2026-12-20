@@ -19,8 +19,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 插件放哪
 --------
     BML/plugins/<插件目录>/
-    ├── manifest.toml   元信息（id / name / version / api / entry / dependencies）
-    │                   （旧格式 plugin.json 也认）
+    ├── data.hjson      元信息（id / name / version / api / entry / dependencies）
+    │                   （也可用 data.json 或 data.toml）
     ├── main.py         入口，里面得有一个 Plugin 子类
     ├── *.py            可选，自己的模块：用相对导入拿（from . import widgets）
     ├── libs/           可选，自带的第三方依赖（纯 Python 的放这儿就能 import）
@@ -110,7 +110,7 @@ from .path_utils import getPath
 __all__ = ["PluginInfo", "PluginLoadError", "discover", "load_all", "load_one",
            "unload", "loaded", "state", "enable", "disable", "disabled_ids",
            "langs_revision", "ensure_dirs", "plugin_langs", "PLUGIN_DIR",
-           "PLUGIN_CACHE", "MANIFEST", "MANIFEST_JSON"]
+           "PLUGIN_CACHE", "MANIFESTS", "LEGACY_MANIFESTS"]
 
 PLUGIN_DIR = "BML/plugins"
 PLUGIN_CACHE = "BML/cache/plugins"
@@ -844,11 +844,11 @@ def _drop_plugin_events(info):
     n = 0
     try:
         n += events.off_owner(info.id)
-    except Exception as e:
+    except Exception:
         events.logger.error(f"摘插件订阅失败：{info.id}\n{_fmt_exc(limit=4)}", name="Plugin")
     try:
         n += events.drop_namespace(info.id)
-    except Exception as e:
+    except Exception:
         events.logger.error(f"摘插件事件名失败：{info.id}\n{_fmt_exc(limit=4)}", name="Plugin")
     return n
 

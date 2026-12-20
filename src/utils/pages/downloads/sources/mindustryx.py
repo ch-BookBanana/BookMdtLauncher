@@ -1,9 +1,18 @@
 # -*- coding: utf-8 -*-
 """MindustryX 下载源（登记在 core/download.sources）。"""
 
+import os
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QWidget
+
+from src.utils.events import events
+from src.utils.resources import ACT_TIPS, ICON_MDTX
+from src.utils.utils import change_color
 from src.BMLCore import registrar
-from src.utils.pages.downloads.sources._init import *   # noqa: F401,F403
-from src.utils.pages.downloads.sources._init import Template
+from src.utils.path_utils import getPath
+from ._init import Template
 
 
 @registrar("core/download.sources").add("mindustryx")
@@ -14,9 +23,11 @@ class MindustryX(Template):
     releaseRepo = "TinyLake/MindustryX"
     iconPath    = ICON_MDTX
     cache_name  = "mindustryx.json"
+    page_size = 100
+    cache_categories = {"alpha"}
+    fetch_intro = False
 
     def __init__(self, parent=None, text=None, icon=None):
-        self.tmpPath = getPath(f"BML/cache/search/games/{self.cache_name}")
         self.classs = {}
         super().__init__(parent, text, icon)
         self.init_wid()
@@ -68,21 +79,6 @@ class MindustryX(Template):
     def _on_data_changed(self):
         self.setClasss()
 
-    def search(self):
-        def job(event):
-            cache = self._read_cache()
-            return self._fetch_and_merge([1], 100, cache)
-
-        def on_done(result):
-            self._set_searching(False)
-            if not isinstance(result, Exception) and isinstance(result, dict):
-                self.data = result
-                self._on_data_changed()
-            elif isinstance(result, Exception):
-                events.logger.error(f"[{type(self).__name__}.search] {result}")
-
-        self._search(job, on_done)
-
     @classmethod
     def _sort_versions(cls, versions):
         order = {"alpha": 0, "beta": 1}
@@ -130,18 +126,8 @@ class MindustryX(Template):
     def classify(self, back):
         name_raw = back.get("name") or ""
         time_raw = back.get("published_at")
-        assets_raw = back.get("assets", [])
-        game_link = next(
-            (a.get("browser_download_url")
-                for a in assets_raw
-                if "Desktop" in a.get("name", "")),
-            None
-        )
-        assets = {
-            a["name"]: {"name": a["name"], "linear": a.get("browser_download_url")}
-            for a in assets_raw
-            if a.get("name") and a.get("browser_download_url")
-        }
+        assets = self.release_assets(back)
+        game_link = self.client_url(assets)
         if "X" in name_raw:
             clss = "alpha"
         elif "B" in name_raw:
@@ -159,52 +145,3 @@ class MindustryX(Template):
             "assets": assets,
         }
 
-    def _fetch_and_merge(self, pages, per_page, cache):
-        api = events.githubAPI
-        releases_all = []
-        max_workers = min(len(pages) + 1, 8)
-
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = {
-                pool.submit(api.getRelease, self.releaseRepo, p, per_page): p
-                for p in pages
-            }
-            f_intro = None
-
-            for f in as_completed(futures):
-                try:
-                    ok, data = f.result()
-                    if ok and isinstance(data, list):
-                        releases_all.extend(data)
-                    else:
-                        events.logger.warning(f"[{type(self).__name__}._fetch_and_merge] release page failed: {data}")
-                except Exception as e:
-                    events.logger.error(f"[{type(self).__name__}._fetch_and_merge] release future exception: {e}")
-
-        # Build full cache (including beta) for rendering
-        full_cache = cache or {"intro": "", "versions": {}}
-        fetched = []
-        for r in releases_all:
-            try:
-                d = self.classify(r)
-            except Exception as e:
-                events.logger.error(f"[{type(self).__name__}.classify] {e}")
-                continue
-            category = self._normalize_class(d.get('class'))
-            if category is None or d.get('name') is None:
-                continue
-            fetched.append((category, d))
-
-        # intro is not used for MindustryX (introUrl None)
-        full_cache.setdefault("versions", {})
-        self._merge_releases(full_cache["versions"], fetched)
-        full_cache["versions"] = self._sort_versions(full_cache.get("versions", {}))
-
-        # Persist only alpha classes
-        write_cache = {"intro": full_cache.get("intro", ""), "versions": {}}
-        for k, v in full_cache.get("versions", {}).items():
-            if k == 'alpha':
-                write_cache["versions"][k] = v
-
-        self._write_cache(write_cache)
-        return full_cache

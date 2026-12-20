@@ -151,26 +151,15 @@ class EventBus(QObject):
             （谁先订的）隔着好几层；
           * 已经显式声明过 —— 返回原来那个（同一个名字不该有两份信号）。
         """
-        if sig is None:
-            sig = Signal()
         holder = self._holders.get(name)
-        if holder is not None:
-            if name in self._implicit:
-                old = holder
-                holder = self._new_holder(sig)
-                self._holders[name] = holder
-                self._implicit.discard(name)
-                for _owner, cb in self._subs.get(name, []):
-                    holder.signal.connect(cb)
-                try:
-                    old.deleteLater()
-                except Exception:
-                    pass
-            return holder.signal
-        holder = self._new_holder(sig)
-        self._holders[name] = holder
-        self._implicit.add(name)
-        return holder.signal
+        if holder is None:
+            if sig is None:
+                sig = Signal()
+                self._implicit.add(name)
+            self._holders[name] = self._new_holder(sig)
+        elif sig is not None and name in self._implicit:
+            self._upgrade(name, sig)
+        return self._holders[name].signal
 
     def on(self, name, callback, owner=None):
         """订阅事件。名字未声明过时用无参信号自动补一个（见 register 的说明）。
@@ -181,8 +170,9 @@ class EventBus(QObject):
         """
         if name not in self._holders:
             self.register(name)
-        self._holders[name].signal.connect(callback)
-        self._subs.setdefault(name, []).append((owner, callback))
+        # 同一回调可以由不同插件分别订阅，退订时只断开对应的连接。
+        connection = self._holders[name].signal.connect(callback)
+        self._subs.setdefault(name, []).append((owner, callback, connection))
         return callback      # 便于 `cb = events.on(...)` 之后再 off
 
     # connect 是 on 的老名字，内部调用点历史较长，保留
@@ -225,11 +215,13 @@ class EventBus(QObject):
         holder = self._new_holder(sig)
         self._holders[name] = holder
         self._implicit.discard(name)
-        for _owner, cb in self._subs.get(name, []):
+        subscriptions = []
+        for owner, cb, _ in self._subs.get(name, []):
             try:
-                holder.signal.connect(cb)
-            except Exception:
-                pass
+                subscriptions.append((owner, cb, holder.signal.connect(cb)))
+            except (TypeError, RuntimeError) as exc:
+                self._log("warning", f"事件 {name!r} 重新连接失败：{exc}")
+        self._subs[name] = subscriptions
         try:
             old.deleteLater()
         except Exception:
@@ -273,35 +265,27 @@ class EventBus(QObject):
         off(owner=…)        断开某个订阅者（插件 id）在这个名字上的订阅；
         off()               断开所有事件的订阅。
         """
-        if name is None:
-            for n, h in self._holders.items():
-                self._disconnect(h)
-                self._subs[n] = []
-            return
-        if name not in self._holders:
-            self._forget(name, callback, owner)
-            return
-        if callback is None and owner is None:
-            self._disconnect(self._holders[name])
-            self._forget(name)
-            return
-        doomed = self._forget(name, callback, owner)
-        try:
-            for cb in doomed:
-                self._holders[name].signal.disconnect(cb)
-        except (TypeError, RuntimeError):
-            pass
+        for event in list(self._holders) if name is None else [name]:
+            if callback is None and owner is None:
+                if event in self._holders:
+                    self.clear(event)
+            else:
+                self._unsubscribe(event, callback, owner)
 
-    def _forget(self, name, callback=None, owner=None):
-        """从记账里摘掉匹配的订阅，返回被摘掉的回调。"""
-        kept, doomed = [], []
-        for item in self._subs.get(name, []):
-            hit = ((callback is not None and item[1] == callback)
-                   or (callback is None and owner is not None and item[0] == owner))
-            (doomed if hit else kept).append(item)
-        if name in self._subs:
+    def _unsubscribe(self, name, callback=None, owner=None):
+        """只断开符合所有指定条件的连接，返回实际摘掉的订阅数。"""
+        previous = self._subs.get(name, [])
+        kept = []
+        for item in previous:
+            subscriber, cb, connection = item
+            if ((callback is not None and cb != callback)
+                    or (owner is not None and subscriber != owner)):
+                kept.append(item)
+                continue
+            QObject.disconnect(connection)
+        if previous:
             self._subs[name] = kept
-        return [cb for _o, cb in doomed]
+        return len(previous) - len(kept)
 
     def off_owner(self, owner):
         """摘掉某个订阅者（插件 id）的全部订阅，不论事件名在谁的命名空间下。
@@ -310,20 +294,9 @@ class EventBus(QObject):
         那些名字不归它，按名字前缀摘不到 —— 漏掉的话，卸载之后它的回调还在被
         叫（那时它的控件已经销毁），而且每重载一次多挂一份。
         """
-        n = 0
-        for name in list(self._subs):
-            doomed = self._forget(name, owner=owner)
-            if not doomed:
-                continue
-            holder = self._holders.get(name)
-            if holder is not None:
-                for cb in doomed:
-                    try:
-                        holder.signal.disconnect(cb)
-                    except (TypeError, RuntimeError):
-                        pass
-            n += len(doomed)
-        return n
+        if owner is None:
+            return 0
+        return sum(self._unsubscribe(name, owner=owner) for name in list(self._subs))
 
     # disconnect 是 off 的老名字，保留
     disconnect = off
@@ -356,7 +329,7 @@ class EventBus(QObject):
         kept = []
         doomed = [n for n in self._holders if n == prefix or n.startswith(prefix + ".")]
         for n in doomed:
-            if any(owner != prefix for owner, _cb in self._subs.get(n, [])):
+            if any(owner != prefix for owner, _cb, _connection in self._subs.get(n, [])):
                 kept.append(n)
                 continue
             self.cancel(n)

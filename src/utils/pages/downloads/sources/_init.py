@@ -1,20 +1,19 @@
 # -*- coding: utf-8 -*-
 """下载源基类 Template：三个源共用，页面本体在 ../game.py。"""
 
-import copy, hashlib, json, os, re, time, webbrowser
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import copy, json, os, webbrowser
+from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QIcon, QPixmap, QTextOption
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QSizePolicy, QStackedWidget, QTextBrowser, QVBoxLayout,
+    QApplication, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTextBrowser, QVBoxLayout,
     QWidget
 )
 
-from src.BMLCore import registrar
 from src.utils.events import events
-from src.utils.QDownloader import QDownloader
+from src.utils.gameDownload import create_game_download
+from src.utils.settings import atomic_write_json
 from src.utils.mdtManager import mdtManager
 from src.utils.qthtimer import QThTimer
 from src.utils.options.items import Input
@@ -23,16 +22,11 @@ from src.utils.path_utils import getPath
 from src.utils.utils import (_apply_md_image, change_color, md_to_html,
                              primary_btn_style, t)
 from src.utils.pages._init import open_overlay
-from src.utils.resources import (ACT_EYE, ACT_EYE_OFF, ACT_TIPS, BTN_DOWNLOAD,
-                                 FILE_GENERIC, ICON_MDT, ICON_MDTARC, ICON_MDTX,
-                                 NAV_LINK, NAV_MENU, TBT_CLOSE)
+from src.utils.resources import ACT_EYE, ACT_EYE_OFF, BTN_DOWNLOAD, FILE_GENERIC, TBT_CLOSE
 from src.utils.registry import Box, registry
 
 
 _FIELDS = {
-    "core.origin": {'color': False},
-    "core.mindustryx": {'color': False},
-    "core.mindustryarc": {'color': False},
     # 列表项按钮：登记名是点上的短名（"download"），条目 key 于是是
     # <owner>/<名> = core/download；查表这边统一按 "core.download" 取。
     "core.download": {'attr': 'btn_download'},
@@ -64,6 +58,13 @@ def unpack_box(parent, text=None, icon=None):
 
 
 class Template(QWidget):
+    """来源只需声明仓库与缓存策略，实现 classify() 和列表渲染。"""
+    tint_icon = False
+    page_size = 50
+    cache_categories = None  # None 表示全部分类，空集合表示不保留版本
+    cache_name = None
+    introUrl = None
+    fetch_intro = True
     introReady = Signal(object)
     # intro 抓取超时（秒），只作用于附加介绍，子类可覆盖
     introTimeout = 10
@@ -73,6 +74,8 @@ class Template(QWidget):
         parent, text, icon = unpack_box(parent, text, icon)
         self.parent = parent
         self.text = text
+        if self.cache_name and not hasattr(self, "tmpPath"):
+            self.tmpPath = getPath(f"BML/cache/search/games/{self.cache_name}")
         self.data = self._read_cache()
         self.icon = icon
         self._searching = False
@@ -155,11 +158,12 @@ class Template(QWidget):
             try:
                 with open(self.tmpPath, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                    if isinstance(data, dict):
+                    if isinstance(data, dict) and isinstance(data.get("versions", {}), dict):
                         data.setdefault("intro", "")
                         data.setdefault("versions", {})
-                        return data
-            except (json.JSONDecodeError, OSError):
+                        if all(isinstance(bucket, dict) for bucket in data["versions"].values()):
+                            return data
+            except (ValueError, OSError):
                 pass
         return {"intro": "", "versions": {}}
 
@@ -167,8 +171,11 @@ class Template(QWidget):
         if not hasattr(self, 'tmpPath') or self.tmpPath is None:
             return
         os.makedirs(os.path.dirname(self.tmpPath), exist_ok=True)
-        with open(self.tmpPath, "w", encoding="utf-8") as f:
-            json.dump(data, f, separators=(',', ':'), ensure_ascii=False)
+        if self.cache_categories is not None:
+            # 只过滤落盘副本，当前搜索结果仍包含临时版本。
+            versions = {k: v for k, v in data["versions"].items() if k in self.cache_categories}
+            data = dict(data, versions=versions)
+        atomic_write_json(self.tmpPath, data)
 
     @staticmethod
     def _normalize_class(category):
@@ -234,34 +241,16 @@ class Template(QWidget):
         return versions
 
     def _fetch_and_merge(self, pages, per_page, cache):
-        api = events.githubAPI
+        # 已在独立工作线程内。每页只请求一次，短页就是最后一页。
         releases_all = []
-        max_workers = min(len(pages) + 1, 8)
-
-        # 不用 with：__exit__ 会 shutdown(wait=True)，会被慢的 intro 连接拖住
-        pool = ThreadPoolExecutor(max_workers=max_workers)
-        try:
-            futures = {
-                pool.submit(api.getRelease, self.releaseRepo, p, per_page): p
-                for p in pages
-            }
-            # intro 挂后台，抓完由 introReady 信号回主线程补写缓存，不阻塞本次搜索
-            if self.introUrl:
-                pool.submit(
-                    events.githubAPI._session.get, self.introUrl,
-                    timeout=self.introTimeout).add_done_callback(self._on_intro_fetched)
-
-            for f in as_completed(futures):
-                try:
-                    ok, data = f.result()
-                    if ok and isinstance(data, list):
-                        releases_all.extend(data)
-                    else:
-                        events.logger.warning(f"[{type(self).__name__}._fetch_and_merge] release page failed: {data}")
-                except Exception as e:
-                    events.logger.error(f"[{type(self).__name__}._fetch_and_merge] release future exception: {e}")
-        finally:
-            pool.shutdown(wait=False, cancel_futures=False)
+        for page in pages:
+            ok, data = events.githubAPI.getRelease(self.releaseRepo, page, per_page)
+            if not ok or not isinstance(data, list):
+                events.logger.warning(f"[{type(self).__name__}] release page {page} failed: {data}")
+                break
+            releases_all.extend(data)
+            if len(data) < per_page:
+                break
 
         fetched = []
         for r in releases_all:
@@ -282,6 +271,14 @@ class Template(QWidget):
 
         cache["versions"] = self._sort_versions(cache["versions"])
         self._write_cache(cache)
+        # 先写入版本，再异步补介绍，避免快速返回的介绍被旧缓存覆盖。
+        if self.introUrl and self.fetch_intro:
+            pool = ThreadPoolExecutor(max_workers=1)
+            try:
+                pool.submit(events.githubAPI._session.get, self.introUrl,
+                            timeout=self.introTimeout).add_done_callback(self._on_intro_fetched)
+            finally:
+                pool.shutdown(wait=False)
         return cache
 
     def _on_intro_fetched(self, fut):
@@ -330,9 +327,14 @@ class Template(QWidget):
         QThTimer.task(0, job, result_callback=_on_done, dedicated=True)
 
     def search(self):
+        self._search_versions([1], self.page_size)
+
+    def searchAll(self):
+        self._search_versions(range(1, 11), 100)
+
+    def _search_versions(self, pages, per_page):
         def job(event):
-            cache = self._read_cache()
-            return self._fetch_and_merge([1], 50, cache)
+            return self._fetch_and_merge(pages, per_page, self._read_cache())
 
         def on_done(result):
             self._set_searching(False)
@@ -341,43 +343,34 @@ class Template(QWidget):
                 self._on_data_changed()
             elif isinstance(result, Exception):
                 events.logger.error(f"[{type(self).__name__}.search] {result}")
-
-        self._search(job, on_done)
-
-    def searchAll(self):
-        def job(event):
-            api = events.githubAPI
-            cache = self._read_cache()
-            per_page = 100
-            pages = [1]
-
-            ok, first_page = api.getRelease(self.releaseRepo, 1, per_page)
-            if not ok or not isinstance(first_page, list):
-                return cache
-
-            releases = first_page
-            if len(first_page) == per_page:
-                current_page = 2
-                while current_page <= 10:
-                    ok, next_page = api.getRelease(self.releaseRepo, current_page, per_page)
-                    if not ok or not isinstance(next_page, list) or len(next_page) == 0:
-                        break
-                    releases.extend(next_page)
-                    pages.append(current_page)
-                    if len(next_page) < per_page:
-                        break
-                    current_page += 1
-            return self._fetch_and_merge(pages, per_page, cache)
-
-        def on_done(result):
-            self._set_searching(False)
-            if not isinstance(result, Exception) and isinstance(result, dict):
-                self.data = result
                 self._on_data_changed()
-            elif isinstance(result, Exception):
-                events.logger.error(f"[{type(self).__name__}.searchAll] {result}")
 
         self._search(job, on_done)
+
+    @staticmethod
+    def release_assets(release):
+        """统一整理 GitHub 附件，仓库详情仍可展示全部文件。"""
+        return {
+            a["name"]: {"name": a["name"], "linear": a["browser_download_url"]}
+            for a in (release.get("assets") or [])
+            if isinstance(a, dict) and a.get("name") and a.get("browser_download_url")
+        }
+
+    @staticmethod
+    def client_url(assets):
+        """内置源优先桌面端 JAR。找不到时只接受唯一的候选，避免误装服务端或移动包。"""
+        candidates = {}
+        for name, asset in assets.items():
+            lower = name.casefold()
+            if not lower.endswith(".jar") or any(
+                    tag in lower for tag in ("server", "android", "-sources", "-javadoc")):
+                continue
+            if asset.get("linear"):
+                candidates[lower] = asset["linear"]
+        for name, url in candidates.items():
+            if "desktop" in name or name == "mindustry.jar":
+                return url
+        return next(iter(candidates.values())) if len(candidates) == 1 else None
 
     def classify(self, back):
         raise NotImplementedError("Subclass must implement classify()")
@@ -742,7 +735,9 @@ class Template(QWidget):
                 self._action_btns = []
                 for e in registry.entries("core.download.item.actions"):
                     btn = e.init(Box(parent=self, entry=e))
-                    setattr(self, _FIELDS.get(e.key.replace("/", "."), {}).get("attr", ""), btn)
+                    attr = _FIELDS.get(e.key.replace("/", "."), {}).get("attr")
+                    if attr:
+                        setattr(self, attr, btn)
                     self.layout.addWidget(btn, 0)
                     self._action_btns.append(btn)
 
@@ -1021,97 +1016,37 @@ class Template(QWidget):
 
         # ---------- 确定：创建下载任务 ----------
         def _on_ok(self):
+            # 输入框异步校验可能还没回调，提交时用当前文本再验一次。
+            self._apply_existing(events.mdtManager.taken_names())
             name = self._final_name
             if not name:
                 return
-            url = self.data.get("gameLinear") or ""
-            if not url:
-                for a in (self.data.get("assets") or {}).values():
-                    url = a.get("linear") or ""
-                    if url:
-                        break
+            template = getattr(self.parent, "template", None)
+            assets = self.data.get("assets") or {}
+            url = self.data.get("gameLinear")
+            # 老缓存可能把 APK 等附件当作游戏包，按当前来源规则重选。
+            if not url or any(a.get("linear") == url and not name.lower().endswith(".jar")
+                              for name, a in assets.items()):
+                url = getattr(template, "client_url", Template.client_url)(assets)
             if not url:
                 self.label2.setStyleSheet("font-size: 13px; color: red;")
                 self.label2.setText(events.lang.get("core.wid.pages.download.item.name.noUrl"))
                 return
-            target_dir = getPath("BML/.Mindustrys/" + name)
             try:
-                os.makedirs(target_dir, exist_ok=True)
-            except OSError as e:
-                events.logger.error("[mdt-download] 创建目录失败: %s" % e)
+                create_game_download(events, name, url,
+                                     repo=getattr(template, "releaseRepo", None),
+                                     icon_path=getattr(template, "icon", None),
+                                     release_time=self.data.get("time"))
+            except FileExistsError:
+                self._apply_existing(events.mdtManager.taken_names())
                 return
-            dest_path = os.path.join(target_dir, "mdt.jar")
-            _tpl = getattr(self.parent, "template", None)
-            info = {
-                "id": hashlib.md5(dest_path.encode("utf-8")).hexdigest()[:8],
-                "name": name,
-                "repo": getattr(_tpl, "releaseRepo", None),
-                "icon_path": getattr(_tpl, "icon", None),
-                "title": name,
-                "time": self.data.get("time"),
-                "url": url,
-                "dest": dest_path,
-                "created_at": int(time.time()),
-            }
-            try:
-                with open(os.path.join(target_dir, "downloading.json"), "w", encoding="utf-8") as f:
-                    json.dump(info, f, ensure_ascii=False, separators=(",", ":"))
-            except OSError as e:
-                events.logger.error("[mdt-download] 写入 downloading.json 失败: %s" % e)
+            except Exception as exc:
+                events.logger.error(f"[mdt-download] {name}: {exc}")
+                self.label2.setStyleSheet("font-size: 13px; color: red;")
+                self.label2.setText(str(exc))
                 return
-            try:
-                dl = QDownloader(url=url, dest_path=dest_path, num_threads=4, chunk_size_mb=4, title=name)
-            except Exception as e:
-                events.logger.error("[mdt-download] 创建下载任务失败: %s" % e)
-                return
-            _ACTIVE_DOWNLOADS.append(dl)
-            dl.finished.connect(lambda ok, d=dl, n=name: self._on_dl_finished(d, n, ok))
-            dl.error.connect(lambda err, d=dl: events.logger.error("[mdt-download:%s] %s" % (getattr(d, "task_id", "?"), err)))
-            dl.start()
-            events.logger.info("[mdt-download] 开始下载 %s: %s" % (name, url))
-            # 关闭弹窗，下载在后台由 QDownloader 自行处理
-            events.emit("overlayClosed", self, True)
-
-        def _on_dl_finished(self, dl, name, ok):
-            """下载完成收尾：释放 QDownloader；成功后刷新 BML.json 并删除 downloading.json。"""
-            try:
-                dl.wait_thread(5000)
-                dl.deleteLater()
-            except Exception:
-                pass
-            try:
-                if dl in _ACTIVE_DOWNLOADS:
-                    _ACTIVE_DOWNLOADS.remove(dl)
-            except Exception:
-                pass
-            if not ok:
-                events.logger.error("[mdt-download] %s 下载失败（downloading.json 已保留）" % name)
-                return
-            try:
-                events.mdtManager._retrieve_mdt_data(name)
-                dfile = getPath("BML/.Mindustrys/%s/downloading.json" % name)
-                if os.path.isfile(dfile):
-                    # 把下载时记录的类图标路径合并进 BML.json
-                    try:
-                        with open(dfile, "r", encoding="utf-8") as f:
-                            dinfo = json.load(f)
-                        icon_path = dinfo.get("icon_path")
-                        if icon_path:
-                            bfile = getPath("BML/.Mindustrys/%s/BML.json" % name)
-                            bdata = {}
-                            if os.path.isfile(bfile):
-                                with open(bfile, "r", encoding="utf-8") as f:
-                                    bdata = json.load(f)
-                            bdata["icon_path"] = icon_path
-                            with open(bfile, "w", encoding="utf-8") as f:
-                                json.dump(bdata, f, ensure_ascii=False, separators=(",", ":"))
-                    except Exception:
-                        pass
-                    os.remove(dfile)
-                events.mdtManager.invalidate_cache()
-                events.logger.info("[mdt-download] %s 下载完成" % name)
-            except Exception as e:
-                events.logger.error("[mdt-download] %s 收尾失败: %s" % (name, e))
+            events.logger.info("[mdt-download] 开始下载 %s" % name)
+            self._close()
 
     class RepoInfo(QWidget):
         mdImageReady = Signal(object, object)
