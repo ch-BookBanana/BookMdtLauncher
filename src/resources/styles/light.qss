@@ -22,6 +22,10 @@ QWidget {
 QWidget[wid="panel"] {
     background: rgb(229, 228, 228);
 }
+/* 下载详情页：与正文底色一致，不用控件级样式表覆盖整页 QSS */
+QWidget#repoInfo, QWidget#repoMain {
+    background: rgb(229, 228, 228);
+}
 QWidget[wid="panel-alt"] {
     background: rgb(229, 228, 228);
 }

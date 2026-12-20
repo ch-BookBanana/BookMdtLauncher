@@ -19,40 +19,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
 
 from src.BMLCore import registrar
-from ...events import events
 from ...options.tabBar import TabBar
-from ...path_utils import getPath
-from ...resources import BTN_DOWNLOAD, NAV_LINK, NAV_MENU
+from ...resources import NAV_MENU
 from ...registry import Box, registry
-
-
-@registrar("core/download.item.actions").add("download", title="core.wid.pages.download.item.download", icon=BTN_DOWNLOAD)
-def _item_action_download(b):
-    """下载：点开下载弹窗（叠加浮层）。"""
-    item = b.parent
-    btn = item.RBtn(getPath(b.icon), b.title, item)
-    btn.clicked.connect(lambda: events.emit(
-        "overlayRequested", item.template.Download(item, item.data)))
-    return btn
-
-
-@registrar("core/download.item.actions").add("repoInfo", title="core.wid.pages.download.item.repoInfo", icon=NAV_MENU)
-def _item_action_repo(b):
-    """仓库信息：压进浮层栈。"""
-    item = b.parent
-    btn = item.RBtn(getPath(b.icon), b.title, item)
-    btn.clicked.connect(lambda: events.emit(
-        "stackRequested", item.template.RepoInfo(item, item.data, item.pixmap)))
-    return btn
-
-
-@registrar("core/download.item.actions").add("link", title="core.wid.pages.download.item.link", icon=NAV_LINK)
-def _item_action_link(b):
-    """外部链接：交给系统浏览器。"""
-    item = b.parent
-    btn = item.RBtn(getPath(b.icon), b.title, item)
-    btn.clicked.connect(item.open_release)
-    return btn
 
 
 @registrar("core/download.tabs").add("game", title="core.wid.pages.download.game", icon=NAV_MENU)

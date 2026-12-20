@@ -4,16 +4,17 @@
 import copy, hashlib, json, os, re, time, webbrowser
 from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QIcon, QPixmap, QTextOption
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTextBrowser, QVBoxLayout,
-    QWidget
+    QApplication, QFileDialog, QHBoxLayout, QLabel, QPushButton, QTextBrowser,
+    QVBoxLayout, QWidget
 )
 
 from src.utils.events import events
 from src.utils.gameDownload import create_game_download
 from src.utils.settings import atomic_write_json
+from src.utils.QDownloader import QDownloader
 from src.utils.mdtManager import mdtManager
 from src.utils.qthtimer import QThTimer
 from src.utils.options.items import Input
@@ -22,22 +23,47 @@ from src.utils.path_utils import getPath
 from src.utils.utils import (_apply_md_image, change_color, md_to_html,
                              primary_btn_style, t)
 from src.utils.pages._init import open_overlay
-from src.utils.resources import ACT_EYE, ACT_EYE_OFF, BTN_DOWNLOAD, FILE_GENERIC, TBT_CLOSE
+from src.utils.resources import (ACT_EYE, ACT_EYE_OFF, BTN_DOWNLOAD, FILE_GENERIC,
+                                 NAV_LINK)
 from src.utils.registry import Box, registry
 from src.utils.mdtResourceLibrary import resourceLibrary
 
 
-_FIELDS = {
-    # 列表项按钮：登记名是点上的短名（"download"），条目 key 于是是
-    # <owner>/<名> = core/download；查表这边统一按 "core.download" 取。
-    "core.download": {'attr': 'btn_download'},
-    "core.repoInfo": {'attr': 'btn_repoInfo'},
-    "core.link": {'attr': 'btn_link'}
-}
-
-
 # 当前页发起的下载任务；QDownloader 自己保活，这里只负责收尾引用。
 _ACTIVE_DOWNLOADS = []
+
+
+class _AttachmentDownload(QObject):
+    """附加文件下载的保活与收尾；完成/失败只记日志，不弹窗。"""
+
+    def __init__(self, name, downloader):
+        super().__init__()
+        self.name = name
+        self.dl = downloader
+        downloader.error.connect(self._on_error)
+        downloader.finished.connect(self._on_finished)
+        downloader.cancelled.connect(self._on_cancelled)
+        downloader.thread().finished.connect(downloader.deleteLater)
+        downloader.thread().finished.connect(self._on_stopped)
+
+    def _on_error(self, message):
+        events.logger.error(f"[attachment:{self.name}] {message}")
+
+    def _on_finished(self, ok):
+        if ok:
+            events.logger.info(f"[attachment:{self.name}] 下载完成")
+        else:
+            events.logger.error(f"[attachment:{self.name}] 下载失败")
+
+    def _on_cancelled(self):
+        events.logger.info(f"[attachment:{self.name}] 下载已取消")
+
+    def _on_stopped(self):
+        try:
+            _ACTIVE_DOWNLOADS.remove(self)
+        except ValueError:
+            pass
+        self.deleteLater()
 
 
 def unpack_box(parent, text=None, icon=None):
@@ -660,7 +686,7 @@ class Template(QWidget):
                 widget.show()
 
         class Item(QWidget):
-            def __init__(self,parent=None,template=None):
+            def __init__(self, parent=None, template=None):
                 super().__init__(parent)
                 self.parent = parent
                 self.template = template
@@ -672,7 +698,7 @@ class Template(QWidget):
                             self.template = w
                             break
                         w = w.parent()
-                self.data={}
+                self.data = {}
                 self.light = None
                 self._hovering = False
                 self.pixmap = QPixmap()
@@ -680,6 +706,7 @@ class Template(QWidget):
                 self.setMouseTracking(True)
                 self.setAttribute(Qt.WA_StyledBackground, True)
                 self.setObjectName("item")
+                self.setCursor(Qt.PointingHandCursor)
                 self.init_wid()
                 events.lazy_theme(self, self.lighting)
 
@@ -692,45 +719,9 @@ class Template(QWidget):
                 self.pixmap = icon_pixmap or QPixmap()
                 # pre-computed pixmap passed from outside
                 if icon_pixmap and not icon_pixmap.isNull():
-                    self.icon.setPixmap(icon_pixmap.scaled(30,30, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                    self.icon.setPixmap(icon_pixmap.scaled(30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation))
                 else:
                     self.icon.clear()
-
-            class RBtn(QPushButton):
-                def __init__(self, icon_path, tooltip_key, parent=None):
-                    super().__init__(parent)
-                    self.parent = parent
-                    self._icon_path = icon_path
-                    self._tooltip_key = tooltip_key
-                    self._is_show = True   # 悬浮 Item 时是否显示该按钮
-                    self.init_ui()
-                    events.lazy_theme(self, self.lighting)
-                    events.lazy_lang(self, self.langing)
-
-                def init_ui(self):
-                    self.setFixedSize(20, 20)
-                    self.setProperty("wid", "btn-text")
-                    # 开启 QSS 背景，让 btn-text:hover 的悬停背景生效
-                    self.setAttribute(Qt.WA_StyledBackground, True)
-                    self.hide()
-                    self.langing()
-
-                def langing(self):
-                    self.setToolTip(events.lang.get(self._tooltip_key))
-
-                def lighting(self, light: bool):
-                    color = QColor(0, 0, 0) if light else QColor(255, 255, 255)
-                    icon = change_color(self._icon_path, color)
-                    pixmap = icon.pixmap(20, 20)
-                    if not pixmap.isNull():
-                        smooth_pixmap = pixmap.scaled(
-                            18, 18,
-                            Qt.KeepAspectRatio,
-                            Qt.FastTransformation
-                        )
-                        self.setIcon(QIcon(smooth_pixmap))
-                    else:
-                        events.logger.warning(f"Failed to load pixmap for {self._icon_path}")
 
             def init_wid(self):
                 self.layout = QHBoxLayout(self)
@@ -739,46 +730,36 @@ class Template(QWidget):
                 self.layout.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
 
                 self.icon = QLabel()
-                self.icon.setFixedSize(30,30)
-                self.layout.addWidget(self.icon,0)
+                self.icon.setFixedSize(30, 30)
+                self.layout.addWidget(self.icon, 0)
 
                 self.layout.addSpacing(10)
 
                 self.l1w = QWidget()
                 self.l1w.setStyleSheet("background:transparent")
-                self.layout.addWidget(self.l1w,1)
+                self.layout.addWidget(self.l1w, 1)
                 self.l1 = QVBoxLayout(self.l1w)
                 self.l1.setContentsMargins(0, 0, 0, 0)
                 self.l1.setSpacing(0)
 
                 self.title = QLabel()
-                self.title.setProperty("wid","text")
+                self.title.setProperty("wid", "text")
                 self.title.setStyleSheet("font-size:16px;")
                 self.title.setFixedHeight(30)
-                self.l1.addWidget(self.title,0)
+                self.l1.addWidget(self.title, 0)
 
                 self.time = QLabel()
-                self.time.setProperty("wid","title")
+                self.time.setProperty("wid", "title")
                 self.time.setFixedHeight(20)
-                self.l1.addWidget(self.time,0)
+                self.l1.addWidget(self.time, 0)
 
                 self.layout.addStretch(1)
 
-                self._action_btns = []
-                for e in registry.entries("core.download.item.actions"):
-                    btn = e.init(Box(parent=self, entry=e))
-                    attr = _FIELDS.get(e.key.replace("/", "."), {}).get("attr")
-                    if attr:
-                        setattr(self, attr, btn)
-                    self.layout.addWidget(btn, 0)
-                    self._action_btns.append(btn)
-
-            def open_release(self):
-                url = self.data.get("releaseUrl") or ""
-                if url:
-                    webbrowser.open(url)
-                else:
-                    events.logger.warning("Item has no releaseUrl to open")
+            def _open_detail(self):
+                if self.template is not None:
+                    events.emit(
+                        "stackRequested",
+                        self.template.RepoInfo(self, self.data, self.pixmap))
 
             def set_hover(self, hover):
                 if self._hovering != hover:
@@ -789,11 +770,6 @@ class Template(QWidget):
                     self.setStyleSheet(
                         "QWidget#item { background: %s; }" % bg if hover else ""
                     )
-                    self._update_btns()
-
-            def _update_btns(self):
-                for btn in self._action_btns:
-                    btn.setVisible(self._hovering and getattr(btn, '_is_show', True))
 
             def check_hover(self):
                 if self.isVisible():
@@ -814,285 +790,35 @@ class Template(QWidget):
                 self.check_hover()
                 super().mouseMoveEvent(event)
 
+            def mouseReleaseEvent(self, event):
+                if (event.button() == Qt.LeftButton
+                        and self.rect().contains(event.position().toPoint())):
+                    self._open_detail()
+                super().mouseReleaseEvent(event)
+
             def lighting(self, light: bool):
-                if self.light == light:
-                    return
                 self.light = light
-                for btn in self._action_btns:
-                    btn.lighting(light)
-
-    class Download(QWidget):
-        """下载命名弹窗：作为叠加浮层（FloatingOverlay）页面显示。
-
-        只保留「名称输入 + 校验提示 + 确定/关闭」；release 的图标、标题、
-        发布时间由调用方 Item 自行呈现，此处不再重复展示。"""
-
-        def __init__(self, parent=None, data=None):
-            super().__init__()
-            self.parent = parent
-            self.data = data
-            self._final_name = None
-            self._validate_key = None
-            self._closed = False
-            self._dl_timer = None
-            # 遮罩与居中由叠加浮层统一提供，本页自身即弹窗面板
-            self.setAttribute(Qt.WA_StyledBackground, True)
-            self.setProperty("wid","panel-alt")
-            self.init_wid()
-            self.langing()
-            self.lighting(bool(events.settings.get("theme")))
-            self._init_name_input()
-            self._start_validation()
-            events.lazy_theme(self, self.lighting)
-            events.lazy_lang(self, self.langing)
-
-        def init_wid(self):
-            self.setFixedSize(320, 190)
-
-            self.layout = QVBoxLayout(self)
-            self.layout.setSpacing(0)
-            self.layout.setContentsMargins(0, 0, 0, 0)
-            self.layout.setAlignment(Qt.AlignTop)
-
-            # 关闭按钮行：release 标题 + ×（不再展示图标/发布时间）
-            self.top = QWidget()
-            self.top.setProperty("wid", "panel-alt")
-            self.top.setFixedHeight(30)
-            self.layout.addWidget(self.top, 0)
-            self.top_layout = QHBoxLayout(self.top)
-            self.top_layout.setContentsMargins(15, 0, 3, 0)
-            self.top_layout.setSpacing(0)
-
-            # 标题：占满剩余宽度，过长时裁切（悬停看全文）
-            self.title = QLabel(self.data.get("title") or self.data.get("name") or "")
-            self.title.setProperty("wid", "title")
-            self.title.setStyleSheet("font-size: 16px;")
-            self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            self.title.setToolTip(self.title.text())
-            self.top_layout.addWidget(self.title, 1)
-
-            self.btn_close = QPushButton()
-            self.btn_close.setFixedSize(24, 24)
-            self.btn_close.setProperty("wid", "btn-tool")
-            self.btn_close.clicked.connect(lambda: self._close())
-            self.top_layout.addWidget(self.btn_close, 0)
-
-            # 分割线（同 GithubSetting：贯穿整宽）
-            self.line = QWidget(self)
-            self.line.setFixedHeight(1)
-            self.line.setProperty("wid", "line")
-            self.layout.addWidget(self.line, 0)
-
-            # 内容区：输入框 + 提示/确定行
-            self.body = QWidget()
-            self.body.setProperty("wid", "panel-alt")
-            self.body.setStyleSheet("background: transparent")
-            self.layout.addWidget(self.body, 1)
-            self.body_layout = QVBoxLayout(self.body)
-            self.body_layout.setSpacing(0)
-            self.body_layout.setContentsMargins(15, 0, 15, 15)
-            self.body_layout.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
-
-            # 上方弹性空隙：输入框靠下、提示/确定行贴右下角
-            self.body_layout.addStretch(1)
-
-            # 名称输入框：默认 "界面名-版本"（自动去重 (1)(2)...）
-            self.input = Input()
-            self.input.setProperty("wid", "input")
-            self.input.setFixedHeight(32)
-            self.input.setClearButtonEnabled(True)
-            # 名称即实例目录名，上限与 check_name 同源，超长直接打不进去
-            self.input.setMaxLength(mdtManager.MAX_NAME_LEN)
-            self.body_layout.addWidget(self.input, 0)
-
-            self.body_layout.addStretch(1)
-
-            # 提示标签 + 确定按钮一行（确定按钮靠右）
-            self.bottom = QWidget()
-            self.bottom.setStyleSheet("background: transparent")
-            self.body_layout.addWidget(self.bottom, 0)
-            self.bottom_layout = QHBoxLayout(self.bottom)
-            self.bottom_layout.setContentsMargins(0, 0, 0, 0)
-            self.bottom_layout.setSpacing(8)
-            self.bottom_layout.setAlignment(Qt.AlignVCenter)
-
-            self.label2 = QLabel()
-            self.label2.setProperty("wid", "text")
-            self.label2.setStyleSheet("font-size: 13px;")
-            self.label2.setWordWrap(True)
-            self.bottom_layout.addWidget(self.label2, 1)
-
-            self.btn_ok = QPushButton()
-            self.btn_ok.setProperty("wid", "btn")
-            self.btn_ok.setFixedSize(80, 30)
-            self.btn_ok.setEnabled(False)
-            self.btn_ok.setStyleSheet(primary_btn_style(bool(events.settings.get("theme")), False))
-            self.btn_ok.clicked.connect(self._on_ok)
-            self.bottom_layout.addWidget(self.btn_ok, 0)
-
-        def langing(self):
-            self.btn_ok.setText(events.lang.get("core.text.yes"))
-            self.btn_close.setToolTip(events.lang.get("core.text.close"))
-        
-        def lighting(self, light: bool):
-            # 关闭按钮图标：随主题取色（本页其余控件由全局 qss 控制）
-            color = QColor(120, 120, 120) if light else QColor(200, 200, 200)
-            icon = change_color(TBT_CLOSE, color)
-            self.btn_close.setIcon(QIcon(icon.pixmap(24, 24)))
-
-        # ---------- 名称默认值与去重 ----------
-        def _init_name_input(self):
-            template = getattr(self.parent, "template", None)
-            interface_name = ""
-            if template is not None:
-                interface_name = events.lang.get(getattr(template, "text", "")) or ""
-            base = interface_name + "-" + (self.data.get("name") or "")
-            existing = events.mdtManager.taken_names()
-            default = events.mdtManager.unique_name(base, existing)
-            self.input.setText(default)
-            # 背景提示与默认名称一致：清空后仍能看到原名
-            self.input.setPlaceholderText(default)
-            self.input.textChanged.connect(self._on_text_changed)
-            self._apply_existing(existing)
-
-        # ---------- 名称校验：子线程收集 / 主线程应用 ----------
-        def _collect_mdts(self, event):
-            """子线程：收集已占用的游戏名集合（纯文件操作，线程安全）。"""
-            try:
-                return events.mdtManager.taken_names()
-            except Exception as e:
-                return e
-
-        def _start_validation(self):
-            # 周期检测：覆盖下载中任务的新建/完成/失败变化
-            self._dl_timer = QThTimer.taskP(1000, self._collect_mdts, result_callback=self._apply_validation)
-
-        def _stop_validation(self):
-            try:
-                t = getattr(self, "_dl_timer", None)
-                if t is not None:
-                    t.destroy()
-                    self._dl_timer = None
-            except Exception:
-                pass
-
-        def _close(self):
-            """关闭弹窗：从叠加浮层出叠并销毁（on_close 会停止周期检测）。"""
-            events.emit("overlayClosed", self, True)
-
-        def on_close(self):
-            """浮层出叠（或被清空）时同步调用：停止周期检测，防止对已销毁对象回调。"""
-            self._closed = True
-            self._stop_validation()
-
-        def _on_text_changed(self, text):
-            # 文字变化：立即单次检测（QThTimer.task 跑完自销毁，无需外部保活）
-            if self._closed:
-                return
-            QThTimer.task(0, self._collect_mdts, result_callback=self._apply_validation)
-
-        def _apply_validation(self, result):
-            if self._closed or isinstance(result, Exception):
-                return
-            self._apply_existing(result)
-
-        def _apply_existing(self, existing):
-            """按现有游戏名集合校验输入框，并同步更新按钮/提示状态。
-
-            字形规则与去重全取自 mdtManager（check_name / unique_name），
-            本页只负责把失败码翻成提示文案与边框颜色。
-            """
-            text = self.input.text().strip()
-            if not text:
-                state, final, msg = "empty", None, ""
-            else:
-                error = mdtManager.check_name(text)
-                unique = events.mdtManager.unique_name(text, existing)
-                if error == "dot":
-                    state, final, msg = "dot", None, events.lang.get("core.wid.pages.download.item.name.dot")
-                elif error:
-                    state, final, msg = "illegal", None, events.lang.get("core.wid.pages.download.item.name.illegal")
-                elif unique != text:
-                    state, final, msg = "dup", unique, t(events.lang.get("core.wid.pages.download.item.name.willBe"), unique)
-                else:
-                    state, final, msg = "ok", text, ""
-            self._final_name = final
-            key = (state, msg)
-            if key == self._validate_key:
-                return
-            self._validate_key = key
-            if state in ("illegal", "dot"):
-                self.input.setStyleSheet("border: 1px solid red;")
-                self.label2.setStyleSheet("font-size: 13px; color: red;")
-                self.label2.setText(msg)
-                self.btn_ok.setEnabled(False)
-                self.btn_ok.setStyleSheet(primary_btn_style(bool(events.settings.get("theme")), False))
-            elif state == "dup":
-                self.input.setStyleSheet("border: 1px solid yellow;")
-                self.label2.setStyleSheet("font-size: 13px; color: yellow;")
-                self.label2.setText(msg)
-                self.btn_ok.setEnabled(True)
-                self.btn_ok.setStyleSheet(primary_btn_style(bool(events.settings.get("theme")), True))
-            elif state == "empty":
-                self.input.setStyleSheet("")
-                self.label2.setStyleSheet("font-size: 13px;")
-                self.label2.setText("")
-                self.btn_ok.setEnabled(False)
-                self.btn_ok.setStyleSheet(primary_btn_style(bool(events.settings.get("theme")), False))
-            else:
-                self.input.setStyleSheet("")
-                self.label2.setStyleSheet("font-size: 13px;")
-                self.label2.setText("")
-                self.btn_ok.setEnabled(True)
-                self.btn_ok.setStyleSheet(primary_btn_style(bool(events.settings.get("theme")), True))
-
-        # ---------- 确定：创建下载任务 ----------
-        def _on_ok(self):
-            # 输入框异步校验可能还没回调，提交时用当前文本再验一次。
-            self._apply_existing(events.mdtManager.taken_names())
-            name = self._final_name
-            if not name:
-                return
-            template = getattr(self.parent, "template", None)
-            assets = self.data.get("assets") or {}
-            url = self.data.get("gameLinear")
-            # 老缓存可能把 APK 等附件当作游戏包，按当前来源规则重选。
-            if not url or any(a.get("linear") == url and not name.lower().endswith(".jar")
-                              for name, a in assets.items()):
-                url = getattr(template, "client_url", Template.client_url)(assets)
-            if not url:
-                self.label2.setStyleSheet("font-size: 13px; color: red;")
-                self.label2.setText(events.lang.get("core.wid.pages.download.item.name.noUrl"))
-                return
-            try:
-                create_game_download(events, name, url,
-                                     repo=getattr(template, "releaseRepo", None),
-                                     icon_path=getattr(template, "icon", None),
-                                     release_time=self.data.get("time"))
-            except FileExistsError:
-                self._apply_existing(events.mdtManager.taken_names())
-                return
-            except Exception as exc:
-                events.logger.error(f"[mdt-download] {name}: {exc}")
-                self.label2.setStyleSheet("font-size: 13px; color: red;")
-                self.label2.setText(str(exc))
-                return
-            events.logger.info("[mdt-download] 开始下载 %s" % name)
-            self._close()
 
     class RepoInfo(QWidget):
         mdImageReady = Signal(object, object)
 
-        def __init__(self, parent=None, data=None, pixmap=None): 
+        def __init__(self, parent=None, data=None, pixmap=None):
             super().__init__()
             self.parent = parent
             self.data = data
             self.pixmap = pixmap
+            self.template = getattr(parent, "template", None)
+            self._final_name = None
+            self._validate_key = None
+            self._closed = False
+            self._dl_timer = None
             self.setObjectName("repoInfo")
             self.setAttribute(Qt.WA_StyledBackground, True)
             self.init_wid()
             self.langing()
             self.lighting(bool(events.settings.get("theme")))
+            self._init_name_input()
+            self._start_validation()
             events.lazy_theme(self, self.lighting)
             events.lazy_lang(self, self.langing)
 
@@ -1116,7 +842,8 @@ class Template(QWidget):
 
             # ===== 顶部：左图标 + 中间(title / 发布时间) =====
             self.h1 = QWidget()
-            self.h1.setStyleSheet("background: transparent")
+            self.h1.setAttribute(Qt.WA_StyledBackground, True)
+            self.h1.setProperty("wid", "plain")
             self.scroll_layout.addWidget(self.h1, 0)
             self.h1_layout = QHBoxLayout(self.h1)
             self.h1_layout.setContentsMargins(0, 0, 0, 0)
@@ -1128,7 +855,8 @@ class Template(QWidget):
             self.h1_layout.addWidget(self.icon, 0)
 
             self.h1w = QWidget()
-            self.h1w.setStyleSheet("background: transparent")
+            self.h1w.setAttribute(Qt.WA_StyledBackground, True)
+            self.h1w.setProperty("wid", "plain")
             self.h1_layout.addWidget(self.h1w, 1)
             self.h1w_layout = QVBoxLayout(self.h1w)
             self.h1w_layout.setContentsMargins(0, 0, 0, 0)
@@ -1146,11 +874,65 @@ class Template(QWidget):
             self.time.setStyleSheet("font-size: 13px;")
             self.h1w_layout.addWidget(self.time, 0)
 
+            self.btn_repo = QPushButton()
+            self.btn_repo.setFixedSize(32, 32)
+            self.btn_repo.setProperty("wid", "btn-text")
+            self.btn_repo.setAttribute(Qt.WA_StyledBackground, True)
+            self.btn_repo.setCursor(Qt.PointingHandCursor)
+            self.btn_repo.clicked.connect(self._open_repo)
+            self.h1_layout.addWidget(self.btn_repo, 0, Qt.AlignVCenter)
+
             # ===== 分隔线 =====
             line1 = QWidget()
             line1.setProperty("wid", "line")
             line1.setFixedHeight(1)
             self.scroll_layout.addWidget(line1, 0)
+
+            # ===== 下载框：下载 / 名称输入 + 下载按钮 / 常驻提示行 =====
+            self.download_box = QWidget()
+            self.download_box.setProperty("wid", "plain")
+            self.download_box.setAttribute(Qt.WA_StyledBackground, True)
+            self.scroll_layout.addWidget(self.download_box, 0)
+            self.download_layout = QVBoxLayout(self.download_box)
+            self.download_layout.setContentsMargins(15, 4, 15, 4)
+            self.download_layout.setSpacing(4)
+
+            self.download_title = QLabel()
+            self.download_title.setProperty("wid", "text")
+            self.download_title.setStyleSheet("font-size: 16px; font-weight: bold;")
+            self.download_layout.addWidget(self.download_title, 0)
+
+            self.download_row = QHBoxLayout()
+            self.download_row.setContentsMargins(0, 0, 0, 0)
+            self.download_row.setSpacing(4)
+            self.input = Input()
+            self.input.setProperty("wid", "input")
+            self.input.setFixedHeight(32)
+            self.input.setClearButtonEnabled(True)
+            self.input.setMaxLength(mdtManager.MAX_NAME_LEN)
+            self.download_row.addWidget(self.input, 1)
+
+            self.btn_ok = QPushButton()
+            self.btn_ok.setProperty("wid", "btn")
+            self.btn_ok.setFixedSize(80, 32)
+            self.btn_ok.setEnabled(False)
+            self.btn_ok.setStyleSheet(primary_btn_style(bool(events.settings.get("theme")), False))
+            self.btn_ok.clicked.connect(self._on_ok)
+            self.download_row.addWidget(self.btn_ok, 0)
+            self.download_layout.addLayout(self.download_row)
+
+            self.label2 = QLabel()
+            self.label2.setProperty("wid", "text")
+            self.label2.setStyleSheet("font-size: 13px;")
+            self.label2.setWordWrap(True)
+            # 常驻占位：没有提示文本时也保留这一行高度
+            self.label2.setMinimumHeight(12)
+            self.download_layout.addWidget(self.label2, 0)
+
+            line_download = QWidget()
+            line_download.setProperty("wid", "line")
+            line_download.setFixedHeight(1)
+            self.scroll_layout.addWidget(line_download, 0)
 
             # ===== 定高介绍区（内部可滚动查看全文） =====
             self.intro = QTextBrowser()
@@ -1168,7 +950,7 @@ class Template(QWidget):
 
             # 后台处理 markdown（Qt 原生渲染，含图片缓存），完成后渲染
             intro_md = data.get("intro") or ""
-            base_url = getattr(getattr(self.parent, "template", None), "introUrl", None)
+            base_url = getattr(self.template, "introUrl", None)
             # 图片先全部以占位图显示，后台逐张下载，每成功一张就替换为真实图
             self._intro_md = ""
             self._mdimg_pending = {}
@@ -1246,7 +1028,8 @@ class Template(QWidget):
 
             # ===== 文件列表（item 风格：图标 + 标题 + 下载按钮） =====
             self.files_w = QWidget()
-            self.files_w.setStyleSheet("background: transparent")
+            self.files_w.setAttribute(Qt.WA_StyledBackground, True)
+            self.files_w.setProperty("wid", "plain")
             self.scroll_layout.addWidget(self.files_w, 0)
             self.files_layout = QVBoxLayout(self.files_w)
             self.files_layout.setContentsMargins(0, 0, 0, 0)
@@ -1255,8 +1038,8 @@ class Template(QWidget):
 
             self.files = []
             assets = data.get("assets") or {}
-            for name in assets.keys():
-                fi = self.FileItem(self.files_w, name)
+            for name, asset in assets.items():
+                fi = self.FileItem(self.files_w, name, asset)
                 self.files.append(fi)
                 self.files_layout.addWidget(fi, 0)
 
@@ -1265,25 +1048,167 @@ class Template(QWidget):
         def langing(self):
             time_str = (self.data or {}).get("time") or ""
             self.time.setText(t(events.lang.get("core.wid.pages.download.item.repoInfo.publish"), time_str))
+            download_text = events.lang.get("core.wid.pages.download.item.download")
+            self.download_title.setText(download_text)
+            self.btn_ok.setText(download_text)
+            self.btn_repo.setToolTip(events.lang.get("core.wid.pages.download.item.repoInfo"))
             for fi in self.files:
                 fi.langing()
 
         def lighting(self, light):
-            bg = "rgb(229, 228, 228)" if light else "rgb(55, 55, 55)"
-            self.setStyleSheet("QWidget#repoInfo { background: %s; }" % bg)
-            self.main.setStyleSheet("QWidget#repoMain { background: %s; }" % bg)
             if self.pixmap is not None and not self.pixmap.isNull():
                 self.icon.setPixmap(self.pixmap.scaled(48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation))
             else:
                 self.icon.clear()
+            color = QColor(0, 0, 0) if light else QColor(255, 255, 255)
+            icon = change_color(getPath(NAV_LINK), color)
+            pixmap = icon.pixmap(20, 20)
+            if not pixmap.isNull():
+                self.btn_repo.setIcon(QIcon(pixmap.scaled(
+                    18, 18, Qt.KeepAspectRatio, Qt.FastTransformation)))
+            self.btn_ok.setStyleSheet(
+                primary_btn_style(light, self.btn_ok.isEnabled()))
             for fi in self.files:
                 fi.lighting(light)
 
+        def _open_repo(self):
+            repo = getattr(self.template, "releaseRepo", None)
+            url = f"https://github.com/{repo}" if repo else (self.data.get("releaseUrl") or "")
+            if url:
+                webbrowser.open(url)
+            else:
+                events.logger.warning("RepoInfo has no repository URL to open")
+
+        # ---------- 名称默认值与去重 ----------
+        def _init_name_input(self):
+            interface_name = ""
+            if self.template is not None:
+                interface_name = events.lang.get(getattr(self.template, "text", "")) or ""
+            base = interface_name + "-" + (self.data.get("name") or "")
+            existing = events.mdtManager.taken_names()
+            default = events.mdtManager.unique_name(base, existing)
+            self.input.setText(default)
+            self.input.setPlaceholderText(default)
+            self.input.textChanged.connect(self._on_text_changed)
+            self._apply_existing(existing)
+
+        # ---------- 名称校验：子线程收集 / 主线程应用 ----------
+        def _collect_mdts(self, event):
+            try:
+                return events.mdtManager.taken_names()
+            except Exception as e:
+                return e
+
+        def _start_validation(self):
+            self._dl_timer = QThTimer.taskP(
+                1000, self._collect_mdts, result_callback=self._apply_validation)
+
+        def _stop_validation(self):
+            try:
+                timer = getattr(self, "_dl_timer", None)
+                if timer is not None:
+                    timer.destroy()
+                    self._dl_timer = None
+            except Exception:
+                pass
+
+        def on_close(self):
+            self._closed = True
+            self._stop_validation()
+
+        def _on_text_changed(self, text):
+            if self._closed:
+                return
+            QThTimer.task(0, self._collect_mdts, result_callback=self._apply_validation)
+
+        def _apply_validation(self, result):
+            if self._closed or isinstance(result, Exception):
+                return
+            self._apply_existing(result)
+
+        def _apply_existing(self, existing):
+            text = self.input.text().strip()
+            if not text:
+                state, final, msg = "empty", None, ""
+            else:
+                error = mdtManager.check_name(text)
+                unique = events.mdtManager.unique_name(text, existing)
+                if error == "dot":
+                    state, final, msg = "dot", None, events.lang.get("core.wid.pages.download.item.name.dot")
+                elif error:
+                    state, final, msg = "illegal", None, events.lang.get("core.wid.pages.download.item.name.illegal")
+                elif unique != text:
+                    state, final, msg = "dup", unique, t(events.lang.get("core.wid.pages.download.item.name.willBe"), unique)
+                else:
+                    state, final, msg = "ok", text, ""
+            self._final_name = final
+            key = (state, msg)
+            if key == self._validate_key:
+                return
+            self._validate_key = key
+            light = bool(events.settings.get("theme"))
+            if state in ("illegal", "dot"):
+                self.input.setStyleSheet("border: 1px solid red;")
+                self.label2.setStyleSheet("font-size: 13px; color: red;")
+                self.label2.setText(msg)
+                self.btn_ok.setEnabled(False)
+                self.btn_ok.setStyleSheet(primary_btn_style(light, False))
+            elif state == "dup":
+                self.input.setStyleSheet("border: 1px solid yellow;")
+                self.label2.setStyleSheet("font-size: 13px; color: yellow;")
+                self.label2.setText(msg)
+                self.btn_ok.setEnabled(True)
+                self.btn_ok.setStyleSheet(primary_btn_style(light, True))
+            elif state == "empty":
+                self.input.setStyleSheet("")
+                self.label2.setStyleSheet("font-size: 13px;")
+                self.label2.setText("")
+                self.btn_ok.setEnabled(False)
+                self.btn_ok.setStyleSheet(primary_btn_style(light, False))
+            else:
+                self.input.setStyleSheet("")
+                self.label2.setStyleSheet("font-size: 13px;")
+                self.label2.setText("")
+                self.btn_ok.setEnabled(True)
+                self.btn_ok.setStyleSheet(primary_btn_style(light, True))
+
+        # ---------- 下载：创建下载任务 ----------
+        def _on_ok(self):
+            self._apply_existing(events.mdtManager.taken_names())
+            name = self._final_name
+            if not name:
+                return
+            assets = self.data.get("assets") or {}
+            url = self.data.get("gameLinear")
+            if not url or any(a.get("linear") == url and not name.lower().endswith(".jar")
+                              for name, a in assets.items()):
+                url = getattr(self.template, "client_url", Template.client_url)(assets)
+            if not url:
+                self.label2.setStyleSheet("font-size: 13px; color: red;")
+                self.label2.setText(events.lang.get("core.wid.pages.download.item.name.noUrl"))
+                return
+            try:
+                create_game_download(events, name, url,
+                                     repo=getattr(self.template, "releaseRepo", None),
+                                     icon_path=getattr(self.template, "icon", None),
+                                     release_time=self.data.get("time"))
+            except FileExistsError:
+                self._apply_existing(events.mdtManager.taken_names())
+                return
+            except Exception as exc:
+                events.logger.error(f"[mdt-download] {name}: {exc}")
+                self.label2.setStyleSheet("font-size: 13px; color: red;")
+                self.label2.setText(str(exc))
+                return
+            events.logger.info("[mdt-download] 开始下载 %s" % name)
+            events.emit("stackClosed", self, True)
+
         class FileItem(QWidget):
-            def __init__(self, parent=None, name=""):
+            def __init__(self, parent=None, name="", asset=None):
                 super().__init__(parent)
                 self.parent = parent
                 self.name = name
+                self.asset = asset or {}
                 self.setFixedHeight(40)
                 self.setAttribute(Qt.WA_StyledBackground, True)
                 self.init_wid()
@@ -1312,11 +1237,43 @@ class Template(QWidget):
                 self.btn_download.setFixedSize(18, 18)
                 self.btn_download.setProperty("wid", "btn-text")
                 self.btn_download.setAttribute(Qt.WA_StyledBackground, True)
-                # 目前不连接任何信号
+                self.btn_download.clicked.connect(self._on_download)
                 self.layout.addWidget(self.btn_download, 0)
 
             def langing(self):
                 self.btn_download.setToolTip(events.lang.get("core.wid.pages.download.item.download"))
+
+            def _on_download(self):
+                url = (self.asset.get("linear")
+                       or self.asset.get("browser_download_url") or "")
+                if not url:
+                    events.logger.warning(
+                        f"[attachment:{self.name}] 没有可用的下载链接")
+                    return
+                downloads = QStandardPaths.writableLocation(
+                    QStandardPaths.DownloadLocation)
+                default = os.path.join(downloads, self.name) if downloads else self.name
+                path, _ = QFileDialog.getSaveFileName(
+                    self.window(),
+                    events.lang.get("core.wid.pages.download.item.download"),
+                    default)
+                if not path:
+                    return
+                ext = os.path.splitext(self.name)[1]
+                if ext and not os.path.splitext(path)[1]:
+                    path += ext
+                try:
+                    dl = QDownloader(
+                        url=url, dest_path=path, num_threads=4,
+                        chunk_size_mb=4, title=self.name)
+                except Exception as exc:
+                    events.logger.error(f"[attachment:{self.name}] {exc}")
+                    return
+                job = _AttachmentDownload(self.name, dl)
+                _ACTIVE_DOWNLOADS.append(job)
+                events.logger.info(
+                    f"[attachment:{self.name}] 开始下载 -> {path}")
+                dl.start()
 
             def lighting(self, light):
                 color = QColor(0, 0, 0) if light else QColor(255, 255, 255)
