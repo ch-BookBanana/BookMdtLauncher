@@ -22,8 +22,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """
 
 init = {
-    "version": "26-T1128",
-    "BuildCode": "10000.05"
+    "version": "26-T1220",
+    "BuildCode": "10000.06"
 }
 
 from PySide6.QtCore import Qt, QObject, QEvent, QTimer, QSize, QByteArray, Signal
